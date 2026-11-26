@@ -51,7 +51,7 @@ func TestSnapshotRoundTripHonoursOriginalFetchTime(t *testing.T) {
 	}
 
 	mustRead(t, c2, k, maxAge(10*time.Second))
-	wantCalls(t, fake, "GetMany", 2)
+	waitCalls(t, fake, "GetMany", 2)
 }
 
 func TestSnapshotLoadedAfterClockStepBackStillStores(t *testing.T) {
@@ -109,7 +109,7 @@ func TestSnapshotLoadedEntriesAreColdUntilRead(t *testing.T) {
 	wantCalls(t, fake, "GetMany", 1)
 
 	mustRead(t, c2, k, maxAge(10*time.Second))
-	wantCalls(t, fake, "GetMany", 2)
+	waitCalls(t, fake, "GetMany", 2)
 
 	clk.Advance(25 * time.Second)
 	c2.Tick(context.Background())

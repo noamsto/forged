@@ -303,3 +303,30 @@ func TestShapeMatchesGhReference(t *testing.T) {
 		})
 	}
 }
+
+func TestShapeMetadataFields(t *testing.T) {
+	c := newChange("r", "github.com", 1)
+	c.ID = "PR_x"
+	c.Labels = []forge.Label{{Name: "bug", Color: "d73a4a"}}
+	c.Assignees = []forge.Actor{{Login: "ada", Name: "Ada", ID: "U1"}}
+	c.ClosedAt = ts("2024-05-01T11:00:00Z")
+	c.IsCrossRepository, c.Body, c.Additions, c.Deletions, c.ChangedFiles = true, "b", 4, 2, 1
+
+	fields := []string{"id", "labels", "assignees", "mergedAt", "closedAt", "isCrossRepository", "body", "additions", "deletions", "changedFiles"}
+	got := Shape(c, fields)
+	want := map[string]any{
+		"id":                "PR_x",
+		"labels":            []any{map[string]any{"name": "bug", "color": "d73a4a"}},
+		"assignees":         []any{map[string]any{"id": "U1", "is_bot": false, "login": "ada", "name": "Ada"}},
+		"mergedAt":          nil,
+		"closedAt":          "2024-05-01T11:00:00Z",
+		"isCrossRepository": true,
+		"body":              "b",
+		"additions":         4,
+		"deletions":         2,
+		"changedFiles":      1,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Shape = %#v, want %#v", got, want)
+	}
+}

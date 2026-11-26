@@ -233,7 +233,7 @@ func TestBatchMemberOnlyRefresh(t *testing.T) {
 	if out.err != nil {
 		t.Fatal(out.err)
 	}
-	wantCalls(t, fake, "ListOpen", 2)
+	waitCalls(t, fake, "ListOpen", 2)
 	wantCalls(t, fake, "GetMany", 1)
 
 	clk.Advance(5 * time.Second)
@@ -251,13 +251,15 @@ func TestBatchStaleMembersOnlyGoThroughGetMany(t *testing.T) {
 	wantCalls(t, fake, "ListOpen", 1)
 
 	c.TestSetFetchedAt(forge.ChangeKey(repoA, 1), clk.Now().Add(-time.Hour))
-	out := readNow(t, c, clk, list, maxAge(30*time.Second))
-	if out.err != nil || len(out.res.Changes) != 2 {
-		t.Fatalf("read: %+v", out)
+	res, err := c.Read(context.Background(), list, maxAge(30*time.Second))
+	if err != nil || len(res.Changes) != 2 {
+		t.Fatalf("read: %+v, %v", res, err)
 	}
+	eventually(t, "pending member", func() bool { return c.TestBatchPending() == 1 })
+	clk.Advance(batchWindow)
 
+	waitCalls(t, fake, "GetMany", 1)
 	wantCalls(t, fake, "ListOpen", 1)
-	wantCalls(t, fake, "GetMany", 1)
 	if refs := fake.GetManyRefs(); len(refs) != 1 || len(refs[0]) != 1 || refs[0][0].Number != 1 {
 		t.Fatalf("GetMany refs = %v, want only #1", refs)
 	}

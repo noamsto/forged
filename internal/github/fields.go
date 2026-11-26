@@ -9,7 +9,8 @@ import (
 	"github.com/noamsto/forged/forge"
 )
 
-const changeFields = `number url title author{__typename login ...on User{id name}} state isDraft headRefName headRefOid baseRefName mergeable mergeStateStatus reviewDecision updatedAt ` +
+const changeFields = `id number url title author{__typename login ...on User{id name}} state isDraft headRefName headRefOid baseRefName mergeable mergeStateStatus reviewDecision updatedAt mergedAt closedAt isCrossRepository body additions deletions changedFiles ` +
+	`labels(first:50){nodes{name color}} assignees(first:20){nodes{__typename login ...on User{id name}}} ` +
 	`latestReviews(first:20){nodes{author{__typename login ...on User{id name}} state submittedAt}} ` +
 	`autoMergeRequest{authorEmail commitBody commitHeadline mergeMethod enabledAt enabledBy{login ...on User{id name}}} ` +
 	`commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){pageInfo{hasNextPage} nodes{__typename ` +
@@ -45,20 +46,37 @@ type wireContext struct {
 }
 
 type wirePR struct {
-	Number           int        `json:"number"`
-	URL              string     `json:"url"`
-	Title            string     `json:"title"`
-	Author           *wireActor `json:"author"`
-	State            string     `json:"state"`
-	IsDraft          bool       `json:"isDraft"`
-	HeadRefName      string     `json:"headRefName"`
-	HeadRefOid       string     `json:"headRefOid"`
-	BaseRefName      string     `json:"baseRefName"`
-	Mergeable        string     `json:"mergeable"`
-	MergeStateStatus string     `json:"mergeStateStatus"`
-	ReviewDecision   string     `json:"reviewDecision"`
-	UpdatedAt        time.Time  `json:"updatedAt"`
-	LatestReviews    struct {
+	ID                string     `json:"id"`
+	Number            int        `json:"number"`
+	URL               string     `json:"url"`
+	Title             string     `json:"title"`
+	Author            *wireActor `json:"author"`
+	State             string     `json:"state"`
+	IsDraft           bool       `json:"isDraft"`
+	HeadRefName       string     `json:"headRefName"`
+	HeadRefOid        string     `json:"headRefOid"`
+	BaseRefName       string     `json:"baseRefName"`
+	Mergeable         string     `json:"mergeable"`
+	MergeStateStatus  string     `json:"mergeStateStatus"`
+	ReviewDecision    string     `json:"reviewDecision"`
+	UpdatedAt         time.Time  `json:"updatedAt"`
+	MergedAt          *time.Time `json:"mergedAt"`
+	ClosedAt          *time.Time `json:"closedAt"`
+	IsCrossRepository bool       `json:"isCrossRepository"`
+	Body              string     `json:"body"`
+	Additions         int        `json:"additions"`
+	Deletions         int        `json:"deletions"`
+	ChangedFiles      int        `json:"changedFiles"`
+	Labels            struct {
+		Nodes []struct {
+			Name  string `json:"name"`
+			Color string `json:"color"`
+		} `json:"nodes"`
+	} `json:"labels"`
+	Assignees struct {
+		Nodes []*wireActor `json:"nodes"`
+	} `json:"assignees"`
+	LatestReviews struct {
 		Nodes []struct {
 			Author      *wireActor `json:"author"`
 			State       string     `json:"state"`
@@ -92,6 +110,7 @@ type wirePR struct {
 
 func mapChange(repo forge.RepoRef, w wirePR) forge.Change {
 	c := forge.Change{
+		ID:             w.ID,
 		Repo:           repo,
 		Number:         w.Number,
 		URL:            w.URL,
@@ -103,9 +122,25 @@ func mapChange(repo forge.RepoRef, w wirePR) forge.Change {
 		MergeState:     strings.ToLower(w.MergeStateStatus),
 		ReviewDecision: mapReview(w.ReviewDecision),
 		UpdatedAt:      w.UpdatedAt,
-		Checks:         forge.Checks{Rollup: forge.RollupNone},
+		MergedAt:       timeOrZero(w.MergedAt),
+		ClosedAt:       timeOrZero(w.ClosedAt),
+		Body:           w.Body,
+		Additions:      w.Additions,
+		Deletions:      w.Deletions,
+		ChangedFiles:   w.ChangedFiles,
+
+		IsCrossRepository: w.IsCrossRepository,
+		Checks:            forge.Checks{Rollup: forge.RollupNone},
 	}
 	c.Head.Ref, c.Head.SHA, c.Base.Ref = w.HeadRefName, w.HeadRefOid, w.BaseRefName
+	for _, l := range w.Labels.Nodes {
+		c.Labels = append(c.Labels, forge.Label{Name: l.Name, Color: l.Color})
+	}
+	for _, a := range w.Assignees.Nodes {
+		if a != nil {
+			c.Assignees = append(c.Assignees, mapActor(a))
+		}
+	}
 	for _, r := range w.LatestReviews.Nodes {
 		c.Reviews = append(c.Reviews, forge.Review{Author: mapActor(r.Author), State: strings.ToLower(r.State), SubmittedAt: r.SubmittedAt})
 	}

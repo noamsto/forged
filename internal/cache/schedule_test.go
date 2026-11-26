@@ -286,7 +286,7 @@ func TestSchedRateLimitPausesProvider(t *testing.T) {
 		t.Fatalf("calls while rate limited = %d, want %d", got, paused)
 	}
 	var rl *forge.RateLimitError
-	if _, err := c.Read(context.Background(), k, ReadOpts{}); !errors.As(err, &rl) {
+	if _, err := c.Read(context.Background(), k, maxAge(0)); !errors.As(err, &rl) {
 		t.Fatalf("stale Read err = %v, want RateLimitError", err)
 	}
 	if got := totalCalls(fake); got != paused {
@@ -296,7 +296,7 @@ func TestSchedRateLimitPausesProvider(t *testing.T) {
 	fake.SetError("GetMany", nil)
 	clk.Advance(retryAfter.Sub(clk.Now()) + time.Second)
 	mustRead(t, c, k, ReadOpts{})
-	wantCalls(t, fake, "GetMany", 3)
+	waitCalls(t, fake, "GetMany", 3)
 	tick(c, clk, 25*time.Second)
 	wantCalls(t, fake, "GetMany", 4)
 }
@@ -321,7 +321,7 @@ func TestSchedPerRefRateLimitPausesProvider(t *testing.T) {
 		t.Fatalf("calls while rate limited = %d, want %d (repo B is paused too)", got, paused)
 	}
 	var rl *forge.RateLimitError
-	if _, err := c.Read(context.Background(), kb, ReadOpts{}); !errors.As(err, &rl) {
+	if _, err := c.Read(context.Background(), kb, maxAge(0)); !errors.As(err, &rl) {
 		t.Fatalf("stale Read err = %v, want RateLimitError", err)
 	}
 	if got := totalCalls(fake); got != paused {

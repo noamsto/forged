@@ -32,6 +32,22 @@ var fieldShapers = map[string]func(forge.Change) any{
 	"autoMergeRequest": func(c forge.Change) any { return shapeAutoMerge(c.AutoMerge) },
 	"updatedAt":        func(c forge.Change) any { return formatTime(c.UpdatedAt) },
 	"author":           func(c forge.Change) any { return shapeActor(c.Author) },
+	"id":               func(c forge.Change) any { return c.ID },
+	"labels":           func(c forge.Change) any { return shapeLabels(c.Labels) },
+	"assignees": func(c forge.Change) any {
+		out := make([]any, 0, len(c.Assignees))
+		for _, a := range c.Assignees {
+			out = append(out, shapeActor(a))
+		}
+		return out
+	},
+	"mergedAt":          func(c forge.Change) any { return optTime(c.MergedAt) },
+	"closedAt":          func(c forge.Change) any { return optTime(c.ClosedAt) },
+	"isCrossRepository": func(c forge.Change) any { return c.IsCrossRepository },
+	"body":              func(c forge.Change) any { return c.Body },
+	"additions":         func(c forge.Change) any { return c.Additions },
+	"deletions":         func(c forge.Change) any { return c.Deletions },
+	"changedFiles":      func(c forge.Change) any { return c.ChangedFiles },
 }
 
 // Shape renders the requested fields of c in gh's --json shape.
@@ -73,6 +89,22 @@ func Encode(w io.Writer, v any, tty bool) error {
 }
 
 func formatTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+
+// optTime renders gh's null for an unset timestamp.
+func optTime(t time.Time) any {
+	if t.IsZero() {
+		return nil
+	}
+	return formatTime(t)
+}
+
+func shapeLabels(ls []forge.Label) []any {
+	out := make([]any, 0, len(ls))
+	for _, l := range ls {
+		out = append(out, map[string]any{"name": l.Name, "color": l.Color})
+	}
+	return out
+}
 
 func shapeMergeable(m forge.Mergeable) string {
 	switch m {

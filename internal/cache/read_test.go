@@ -21,6 +21,16 @@ func mustRead(t *testing.T, c *Cache, k forge.Key, o ReadOpts) Result {
 
 func maxAge(d time.Duration) ReadOpts { return ReadOpts{MaxAge: d, MaxAgeSet: true} }
 
+// waitCalls waits for a background refresh to bring method's call count to want.
+func waitCalls(t *testing.T, f interface{ Calls(string) int }, method string, want int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for f.Calls(method) < want && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	wantCalls(t, f, method, want)
+}
+
 func wantCalls(t *testing.T, f interface{ Calls(string) int }, method string, want int) {
 	t.Helper()
 	if got := f.Calls(method); got != want {
@@ -51,7 +61,7 @@ func TestReadFreshnessWindow(t *testing.T) {
 
 	clk.Advance(time.Second)
 	mustRead(t, c, k, ReadOpts{})
-	wantCalls(t, fake, "GetMany", 2)
+	waitCalls(t, fake, "GetMany", 2)
 }
 
 func TestReadMaxAgeZeroAlwaysFetches(t *testing.T) {
@@ -148,7 +158,7 @@ func TestReadTerminalChange(t *testing.T) {
 
 	clk.Advance(61 * time.Minute)
 	mustRead(t, c, k, maxAge(30*time.Second))
-	wantCalls(t, fake, "GetMany", 3)
+	waitCalls(t, fake, "GetMany", 3)
 }
 
 func TestReadUnsupportedProvider(t *testing.T) {
@@ -303,5 +313,57 @@ func TestReadHungUpstreamEndsAtFetchTimeout(t *testing.T) {
 				t.Fatal("Read of a hung upstream still blocked after 5s")
 			}
 		})
+	}
+}
+
+func TestReadStaleWhileRevalidate(t *testing.T) {
+	for _, k := range []forge.Key{forge.ChangeKey(repoA, 1), forge.RepoOpen(repoA)} {
+		t.Run(k.String(), func(t *testing.T) {
+			c, clk, fake := newTestCache(t)
+			fake.SetChanges(repoA, []forge.Change{openChange(repoA, 1)})
+			mustRead(t, c, k, ReadOpts{})
+
+			fake.SetChanges(repoA, []forge.Change{withTitle(openChange(repoA, 1), "new")})
+			fake.Gate()
+			t.Cleanup(fake.Release)
+			clk.Advance(time.Minute)
+
+			// Stale reads return the old value while the provider is blocked,
+			// and coalesce into one background refresh.
+			for range 3 {
+				res := mustRead(t, c, k, ReadOpts{})
+				if len(res.Changes) != 1 || res.Changes[0].Title != "change" {
+					t.Fatalf("stale result = %+v", res.Changes)
+				}
+			}
+			fake.Release()
+			method := "GetMany"
+			if k.IsList() {
+				method = "ListOpen"
+			}
+			waitCalls(t, fake, method, 2)
+
+			deadline := time.Now().Add(5 * time.Second)
+			for time.Now().Before(deadline) {
+				if res := mustRead(t, c, k, maxAge(time.Hour)); res.Changes[0].Title == "new" {
+					wantCalls(t, fake, method, 2)
+					return
+				}
+				time.Sleep(time.Millisecond)
+			}
+			t.Fatal("background refresh never updated the cache")
+		})
+	}
+}
+
+func TestReadMaxAgeZeroBlocksWhenStale(t *testing.T) {
+	c, clk, fake := newTestCache(t)
+	fake.SetChanges(repoA, []forge.Change{openChange(repoA, 1)})
+	k := forge.ChangeKey(repoA, 1)
+	mustRead(t, c, k, ReadOpts{})
+	fake.SetChanges(repoA, []forge.Change{withTitle(openChange(repoA, 1), "new")})
+	clk.Advance(time.Minute)
+	if res := mustRead(t, c, k, maxAge(0)); res.Changes[0].Title != "new" {
+		t.Fatalf("title = %q, want fresh fetch", res.Changes[0].Title)
 	}
 }

@@ -242,6 +242,20 @@ func TestMapChange(t *testing.T) {
 			t.Errorf("UpdatedAt = %v", c.UpdatedAt)
 		}
 
+		if c.ID != "PR_kwDOAAAB5" || !c.IsCrossRepository || c.Body != "Retries uploads." ||
+			c.Additions != 12 || c.Deletions != 3 || c.ChangedFiles != 2 {
+			t.Errorf("metadata = %+v", c)
+		}
+		if !c.MergedAt.IsZero() || !c.ClosedAt.Equal(ts("2024-05-01T11:00:00Z")) {
+			t.Errorf("MergedAt/ClosedAt = %v / %v", c.MergedAt, c.ClosedAt)
+		}
+		if len(c.Labels) != 2 || c.Labels[0] != (forge.Label{Name: "bug", Color: "d73a4a"}) || c.Labels[1].Name != "ci" {
+			t.Errorf("Labels = %+v", c.Labels)
+		}
+		if len(c.Assignees) != 1 || c.Assignees[0] != (forge.Actor{Login: "grace", Name: "Grace Hopper", ID: "MDQ6VXNlcjI="}) {
+			t.Errorf("Assignees = %+v", c.Assignees)
+		}
+
 		wantReviews := []forge.Review{
 			{Author: forge.Actor{Login: "grace", Name: "Grace Hopper", ID: "MDQ6VXNlcjI="}, State: "approved", SubmittedAt: ts("2024-05-01T10:20:00Z")},
 			{Author: forge.Actor{Login: "copilot", IsBot: true}, State: "commented", SubmittedAt: ts("2024-05-01T10:25:00Z")},

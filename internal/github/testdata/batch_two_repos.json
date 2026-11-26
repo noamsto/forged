@@ -18,6 +18,16 @@
           {"author": {"__typename": "Bot", "login": "copilot"}, "state": "COMMENTED", "submittedAt": "2024-05-01T10:25:00Z"}
         ]},
         "reviewDecision": null,
+        "id": "PR_kwDOAAAB5",
+        "mergedAt": null,
+        "closedAt": "2024-05-01T11:00:00Z",
+        "isCrossRepository": true,
+        "body": "Retries uploads.",
+        "additions": 12,
+        "deletions": 3,
+        "changedFiles": 2,
+        "labels": {"nodes": [{"name": "bug", "color": "d73a4a"}, {"name": "ci", "color": "0e8a16"}]},
+        "assignees": {"nodes": [{"__typename": "User", "login": "grace", "id": "MDQ6VXNlcjI=", "name": "Grace Hopper"}]},
         "updatedAt": "2024-05-01T10:30:00Z",
         "autoMergeRequest": {
           "authorEmail": "ada@example.com",
