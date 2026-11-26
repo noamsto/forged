@@ -111,8 +111,8 @@ type Change struct {
 	Reviews        []Review       `json:"reviews,omitempty"`
 	AutoMerge      *AutoMerge     `json:"autoMerge,omitempty"`
 	UpdatedAt      time.Time      `json:"updatedAt"`
-	MergedAt       time.Time      `json:"mergedAt,omitempty"`
-	ClosedAt       time.Time      `json:"closedAt,omitempty"`
+	MergedAt       time.Time      `json:"mergedAt,omitzero"`
+	ClosedAt       time.Time      `json:"closedAt,omitzero"`
 
 	IsCrossRepository bool   `json:"isCrossRepository,omitempty"`
 	Body              string `json:"body,omitempty"`
