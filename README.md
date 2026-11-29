@@ -132,8 +132,10 @@ such as `1m`, or integer seconds) and `focus=1`. They answer
   resolves to the login of its own token through the GraphQL viewer (once per
   provider; 501 if the provider cannot). The answer then carries `"author"`, the
   resolved login, so a client can tell a daemon that applied the filter from an
-  older one that ignored it. The filter runs on the repo's open list, which holds
-  at most 1000 PRs, so an author's older PRs beyond that bound are not found.
+  older one that ignored it. Without `head` the filter runs on the repo's open
+  list, which holds at most 1000 PRs, so an author's older PRs beyond that bound
+  are not found. With `head` it runs on that branch's changes (all states, up to
+  100).
 - `state` is `open`, `closed`, `merged` or `all`; any value other than `open`
   needs `head` (400 otherwise). Without `state`, a `head` lookup returns every
   state, as before.
@@ -213,8 +215,10 @@ call falls back to `gh`).
 
 Forged-only fields, shaped like gh's connections (top-level JSON arrays). `gh`
 rejects them as unknown JSON fields, so they work only through `forged pr`; when
-the daemon cannot serve them, `forged` prints its own error before the failing
-`gh` fallback.
+the request reaches the daemon and it cannot serve them, `forged` prints its own
+error before the failing `gh` fallback. A request rejected before it reaches the
+daemon (`pr list --state merged --json checkRuns` without `--head`) goes straight
+to `gh`, which rejects the field without a forged error.
 
 - `reviewThreads`: `[{id, isResolved, isOutdated, path, line, startLine,
   resolvedBy, comments, commentsTruncated}]`. `line` and `startLine` are `null`
@@ -223,8 +227,9 @@ the daemon cannot serve them, `forged` prints its own error before the failing
   cannot carry the flag; `commentsTruncated` is per thread.
 - `checkRuns`: `[{id, name, workflowName, status, conclusion, detailsUrl,
   workflowRunId, workflowRunUrl, jobId}]`, check runs only (no status contexts);
-  the ids are `0` for runs outside GitHub Actions. `statusCheckRollup` is
-  unchanged.
+  `id` is always set, while `workflowRunId` and `jobId` are `0` (and
+  `workflowRunUrl` empty) outside GitHub Actions, and `jobId` is `0` unless the
+  details URL names the same run. `statusCheckRollup` is unchanged.
 
 Known differences from `gh` in the served fields:
 

@@ -389,12 +389,15 @@ func TestMapChange(t *testing.T) {
 		if c.Checks.Rollup != forge.RollupFail || c.Checks.Truncated {
 			t.Errorf("rollup = %q truncated=%v, want fail/false", c.Checks.Rollup, c.Checks.Truncated)
 		}
-		if len(c.Checks.Runs) != 2 || c.Checks.Runs[0].Conclusion != "failure" || c.Checks.Runs[0].Workflow != "Test" ||
+		if len(c.Checks.Runs) != 3 || c.Checks.Runs[0].Conclusion != "failure" || c.Checks.Runs[0].Workflow != "Test" ||
 			c.Checks.Runs[0].ID != 8001 || c.Checks.Runs[0].RunID != 200 || c.Checks.Runs[0].JobID != 1 {
 			t.Errorf("runs = %+v", c.Checks.Runs)
 		}
 		if r := c.Checks.Runs[1]; r.ID != 9001 || r.RunID != 0 || r.RunURL != "" || r.JobID != 0 || r.Workflow != "" {
 			t.Errorf("run outside Actions = %+v, want only the check id", r)
+		}
+		if r := c.Checks.Runs[2]; r.ID != 9002 || r.RunID != 200 || r.JobID != 0 {
+			t.Errorf("run whose details url names another run = %+v, want runId 200 and no jobId", r)
 		}
 		if !c.ReviewsTruncated {
 			t.Error("ReviewsTruncated = false, want true when latestReviews has a next page")

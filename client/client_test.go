@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -358,6 +359,40 @@ func TestListOldDaemonCannotYieldWrongData(t *testing.T) {
 		}
 		if !slices.Equal(numbers(got), tc.want) {
 			t.Errorf("%s = %v, want %v", tc.name, numbers(got), tc.want)
+		}
+	}
+}
+
+func TestListRejectsInvalidQueryBeforeSending(t *testing.T) {
+	var hits atomic.Int32
+	cl := client.New(serve(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]any{"changes": []forge.Change{}})
+	})))
+
+	for _, tc := range []struct {
+		name string
+		q    client.ListQuery
+		want string
+	}{
+		{"unknown state", client.ListQuery{Head: "b", State: "bogus"}, `client: invalid state "bogus"`},
+		{"unknown state without head", client.ListQuery{State: "OPEN"}, `client: invalid state "OPEN"`},
+		{"merged needs head", client.ListQuery{State: "merged"}, `client: state "merged" needs Head`},
+		{"closed needs head", client.ListQuery{State: "closed"}, `client: state "closed" needs Head`},
+		{"all needs head", client.ListQuery{State: "all"}, `client: state "all" needs Head`},
+	} {
+		_, err := cl.List(context.Background(), repo, tc.q, client.ReadOptions{})
+		if err == nil || err.Error() != tc.want {
+			t.Errorf("%s: err = %v, want %q", tc.name, err, tc.want)
+		}
+	}
+	if n := hits.Load(); n != 0 {
+		t.Errorf("daemon got %d requests, want none for invalid queries", n)
+	}
+
+	for _, q := range []client.ListQuery{{}, {State: "open"}, {Head: "b", State: "all"}, {Head: "b", State: "open"}} {
+		if _, err := cl.List(context.Background(), repo, q, client.ReadOptions{}); err != nil {
+			t.Errorf("List(%+v): %v", q, err)
 		}
 	}
 }

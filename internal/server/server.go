@@ -149,7 +149,8 @@ func (s *server) changes(w http.ResponseWriter, r *http.Request) {
 	out := response{FetchedAt: res.FetchedAt, Negative: res.Negative}
 	changes := res.Changes
 	if lq.author != "" {
-		// The list is the provider's open list, capped at its own bound.
+		// Without head the list is the provider's open list, capped at its own
+		// bound; with head it is that branch's changes in every state.
 		if out.Author, err = s.resolveAuthor(r.Context(), repo, lq.author); err != nil {
 			writeError(w, err)
 			return

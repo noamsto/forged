@@ -157,8 +157,19 @@ type ListQuery struct {
 // List returns the changes of repo matching q, newest first when State or
 // Limit is set. The result is checked against q here, so a daemon that
 // ignored a parameter cannot yield wrong data: State and Limit are applied
-// again, and an ignored Author or Conversation fails with ErrStaleDaemon.
+// again, and an ignored Author or Conversation fails with ErrStaleDaemon. An
+// invalid State, or one other than open without a Head, is rejected before the
+// request, since a daemon that ignores state would answer it with an empty list.
 func (c *Client) List(ctx context.Context, repo forge.RepoRef, q ListQuery, o ReadOptions) ([]forge.Change, error) {
+	switch q.State {
+	case "", "open":
+	case "closed", "merged", "all":
+		if q.Head == "" {
+			return nil, fmt.Errorf("client: state %q needs Head", q.State)
+		}
+	default:
+		return nil, fmt.Errorf("client: invalid state %q", q.State)
+	}
 	v := url.Values{"repo": {repo.String()}}
 	if q.Head != "" {
 		v.Set("head", q.Head)

@@ -290,10 +290,12 @@ func mapRun(n wireContext) forge.CheckRun {
 		CompletedAt: timeOrZero(n.CompletedAt),
 		ID:          n.DatabaseID,
 	}
-	run.RunID, run.JobID = forge.ParseJobURL(n.DetailsURL)
 	if wr := n.CheckSuite.WorkflowRun; wr != nil {
 		run.Workflow = wr.Workflow.Name
 		run.RunID, run.RunURL = wr.DatabaseID, wr.URL
+		if urlRun, jobID := forge.ParseJobURL(n.DetailsURL); urlRun == wr.DatabaseID {
+			run.JobID = jobID
+		}
 	}
 	return run
 }

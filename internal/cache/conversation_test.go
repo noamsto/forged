@@ -134,6 +134,18 @@ func TestReadConversationsRefetchesAfterRepoOpenInvalidate(t *testing.T) {
 	wantCalls(t, fake, "Conversations", 2)
 }
 
+func TestReadConversationsRefetchesAfterByBranchInvalidate(t *testing.T) {
+	c, _, fake := newTestCache(t)
+	fake.SetChanges(repoA, []forge.Change{withBranch(convChange(1, "a", convT0), "feature")})
+	k := forge.ByBranch(repoA, "feature")
+	mustRead(t, c, k, ReadOpts{})
+	mustReadConversations(t, c, maxAge(time.Hour), convRef(1))
+
+	mustInvalidate(t, c, k)
+	mustReadConversations(t, c, maxAge(time.Hour), convRef(1))
+	wantCalls(t, fake, "Conversations", 2)
+}
+
 func TestReadConversationsBatchesOnlyStaleRefs(t *testing.T) {
 	c, _, fake := newTestCache(t)
 	fake.SetChanges(repoA, []forge.Change{convChange(1, "a", convT0), convChange(2, "a", convT0), convChange(3, "a", convT0)})

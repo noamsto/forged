@@ -218,8 +218,19 @@
                         "startedAt": "2024-05-02T08:51:00Z",
                         "completedAt": "2024-05-02T08:52:00Z",
                         "databaseId": 9001,
-                        "detailsUrl": "https://app.codecov.io/gh/acme/beta/pull/1",
+                        "detailsUrl": "https://ci.example/any/repo/actions/runs/1/job/2",
                         "checkSuite": {"workflowRun": null}
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "reused",
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2024-05-02T08:53:00Z",
+                        "completedAt": "2024-05-02T08:54:00Z",
+                        "databaseId": 9002,
+                        "detailsUrl": "https://github.com/acme/beta/actions/runs/999/job/5",
+                        "checkSuite": {"workflowRun": {"databaseId": 200, "url": "https://github.com/acme/beta/actions/runs/200", "workflow": {"name": "Test"}}}
                       }
                     ]
                   }
