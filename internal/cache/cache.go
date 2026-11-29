@@ -55,6 +55,7 @@ type listEntry struct {
 	lastRead      time.Time
 	loadedAt      time.Time
 	poll
+	lastErr error
 }
 
 type Cache struct {
@@ -68,6 +69,7 @@ type Cache struct {
 	lists        map[forge.Key]*listEntry
 	inflightList map[forge.RepoRef]chan struct{}  // closed when that repo-open fetch has stored
 	paused       map[string]*forge.RateLimitError // by provider name, until RetryAfter
+	refreshing   map[string]bool                  // background refreshes in flight, by key
 	subs         map[*subscriber]struct{}
 	events       eventLog
 	meter        meter
@@ -83,6 +85,7 @@ func New(providers map[string]forge.Provider, o Options) *Cache {
 		lists:        map[forge.Key]*listEntry{},
 		inflightList: map[forge.RepoRef]chan struct{}{},
 		paused:       map[string]*forge.RateLimitError{},
+		refreshing:   map[string]bool{},
 		subs:         map[*subscriber]struct{}{},
 		events:       newEventLog(o.Clock.Now(), o.EventBuffer),
 		meter:        meter{calls: map[string]int{}},
@@ -109,13 +112,14 @@ func (c *Cache) Read(ctx context.Context, k forge.Key, o ReadOpts) (Result, erro
 	c.touch(k, o.Focus)
 	fresh := c.fresh(k, maxAge)
 	var listDone chan struct{}
-	if !fresh && !k.IsList() && maxAge > 0 {
+	if !fresh && !k.IsList() && maxAge > 0 && !c.servableStale(k, maxAge) {
 		listDone = c.inflightList[k.Repo]
 	}
 	var staleMembers []forge.ChangeRef
 	if !fresh && k.IsList() {
 		staleMembers = c.staleMembers(k, maxAge)
 	}
+	stale := !fresh && c.servableStale(k, maxAge)
 	c.mu.Unlock()
 
 	if listDone != nil {
@@ -128,6 +132,10 @@ func (c *Cache) Read(ctx context.Context, k forge.Key, o ReadOpts) (Result, erro
 		fresh = c.fresh(k, maxAge)
 		c.mu.Unlock()
 	}
+	if !fresh && stale {
+		c.refreshAsync(name, k, staleMembers)
+		fresh = true
+	}
 	if !fresh {
 		c.mu.Lock()
 		rl := c.pause(name)
@@ -135,29 +143,83 @@ func (c *Cache) Read(ctx context.Context, k forge.Key, o ReadOpts) (Result, erro
 		if rl != nil {
 			return Result{}, rl
 		}
-	}
-
-	switch {
-	case fresh:
-	case len(staleMembers) > 0:
-		err = c.flight(ctx, "members:"+k.String(), c.o.FetchTimeout, func(context.Context) error {
-			return c.fetchChanges(name, staleMembers)
-		})
-	default:
-		err = c.flight(ctx, k.String(), c.fetchTimeout(k), func(fctx context.Context) error {
-			if k.IsList() {
-				return c.fetchList(fctx, name, k)
-			}
-			return c.fetchChanges(name, []forge.ChangeRef{{Repo: k.Repo, Number: k.Number}})
-		})
-	}
-	if err != nil {
-		return Result{}, err
+		if err = c.fetch(ctx, name, k, staleMembers); err != nil {
+			return Result{}, err
+		}
 	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.result(k)
+}
+
+// fetch refreshes k from upstream, coalescing concurrent callers per key.
+func (c *Cache) fetch(ctx context.Context, name string, k forge.Key, staleMembers []forge.ChangeRef) error {
+	if len(staleMembers) > 0 {
+		return c.flight(ctx, "members:"+k.String(), c.o.FetchTimeout, func(context.Context) error {
+			return c.fetchChanges(name, staleMembers)
+		})
+	}
+	return c.flight(ctx, k.String(), c.fetchTimeout(k), func(fctx context.Context) error {
+		if k.IsList() {
+			return c.fetchList(fctx, name, k)
+		}
+		return c.fetchChanges(name, []forge.ChangeRef{{Repo: k.Repo, Number: k.Number}})
+	})
+}
+
+// servableStale reports whether k holds a previously fetched value that a
+// maxAge > 0 read may return while a background refresh runs. Negative,
+// invalidated (zero fetchedAt) and last-refresh-failed entries are not served,
+// so a persistent upstream error reaches the caller. Requires c.mu.
+func (c *Cache) servableStale(k forge.Key, maxAge time.Duration) bool {
+	if maxAge <= 0 {
+		return false
+	}
+	if k.IsList() {
+		e := c.lists[k]
+		if e == nil || e.listFetchedAt.IsZero() || blocksStale(e.lastErr) || c.listNegative(k, e) {
+			return false
+		}
+		// A dropped or evicted member would vanish from the served list.
+		for _, r := range e.refs {
+			if m := c.changes[forge.ChangeKey(r.Repo, r.Number)]; m == nil || !m.ok || m.fetchedAt.IsZero() {
+				return false
+			}
+		}
+		return true
+	}
+	e := c.changes[k]
+	return e != nil && e.ok && !e.fetchedAt.IsZero() && !blocksStale(e.lastErr)
+}
+
+// blocksStale reports whether a recorded fetch error stops stale serving. A
+// rate-limit pause is provider-wide and handled by refreshAsync, so it must
+// not make keys that happened to see the 429 behave differently.
+func blocksStale(err error) bool {
+	var rl *forge.RateLimitError
+	return err != nil && !errors.As(err, &rl)
+}
+
+// refreshAsync starts a coalesced background refresh of k unless the provider
+// is rate-limit paused. A failure is recorded as the entry's lastErr, which
+// makes the next read fetch synchronously and surface it.
+func (c *Cache) refreshAsync(name string, k forge.Key, staleMembers []forge.ChangeRef) {
+	c.mu.Lock()
+	skip := c.pause(name) != nil || c.refreshing[k.String()]
+	if !skip {
+		c.refreshing[k.String()] = true
+	}
+	c.mu.Unlock()
+	if skip {
+		return
+	}
+	go func() {
+		_ = c.fetch(context.Background(), name, k, staleMembers)
+		c.mu.Lock()
+		delete(c.refreshing, k.String())
+		c.mu.Unlock()
+	}()
 }
 
 func (c *Cache) provider(k forge.Key) (string, error) {
@@ -394,6 +456,7 @@ func (c *Cache) fetchList(ctx context.Context, name string, k forge.Key) error {
 	if err != nil {
 		c.mu.Lock()
 		c.notePause(name, err)
+		c.listEntry(k).lastErr = err
 		c.mu.Unlock()
 		return err
 	}
@@ -415,7 +478,7 @@ func (c *Cache) fetchList(ctx context.Context, name string, k forge.Key) error {
 	}
 	e.refs = refs
 	e.listFetchedAt, e.fullAt, e.wroteStart = now, now, start
-	e.backoff = 0
+	e.backoff, e.lastErr = 0, nil
 	return nil
 }
 

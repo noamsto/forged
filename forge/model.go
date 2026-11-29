@@ -81,15 +81,23 @@ type Actor struct {
 	IsBot bool   `json:"isBot"`
 }
 
+type Label struct {
+	Name  string `json:"name"`
+	Color string `json:"color"`
+}
+
 type Change struct {
-	Repo   RepoRef `json:"repo"`
-	Number int     `json:"number"`
-	URL    string  `json:"url"`
-	Title  string  `json:"title"`
-	Author Actor   `json:"author"`
-	State  State   `json:"state"`
-	Draft  bool    `json:"draft"`
-	Head   struct {
+	ID        string  `json:"id"`
+	Repo      RepoRef `json:"repo"`
+	Number    int     `json:"number"`
+	URL       string  `json:"url"`
+	Title     string  `json:"title"`
+	Author    Actor   `json:"author"`
+	State     State   `json:"state"`
+	Draft     bool    `json:"draft"`
+	Labels    []Label `json:"labels"`
+	Assignees []Actor `json:"assignees,omitempty"`
+	Head      struct {
 		Ref string `json:"ref"`
 		SHA string `json:"sha"`
 	} `json:"head"`
@@ -103,6 +111,14 @@ type Change struct {
 	Reviews        []Review       `json:"reviews,omitempty"`
 	AutoMerge      *AutoMerge     `json:"autoMerge,omitempty"`
 	UpdatedAt      time.Time      `json:"updatedAt"`
+	MergedAt       time.Time      `json:"mergedAt,omitzero"`
+	ClosedAt       time.Time      `json:"closedAt,omitzero"`
+
+	IsCrossRepository bool   `json:"isCrossRepository,omitempty"`
+	Body              string `json:"body,omitempty"`
+	Additions         int    `json:"additions,omitempty"`
+	Deletions         int    `json:"deletions,omitempty"`
+	ChangedFiles      int    `json:"changedFiles,omitempty"`
 }
 
 func (c Change) IsOpen() bool { return c.State == StateOpen }
