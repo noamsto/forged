@@ -10,7 +10,9 @@ import (
 	"github.com/noamsto/forged/forge"
 )
 
-const snapshotVersion = 1
+// snapshotVersion 2: v1 entries predate the read-model fields and would serve
+// them as zero values until they expire. Conversations are never persisted.
+const snapshotVersion = 2
 
 type snapshot struct {
 	Version int          `json:"version"`
