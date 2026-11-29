@@ -367,3 +367,56 @@ func TestReadMaxAgeZeroBlocksWhenStale(t *testing.T) {
 		t.Fatalf("title = %q, want fresh fetch", res.Changes[0].Title)
 	}
 }
+
+// A background refresh that fails must not leave readers on indefinitely
+// stale data: the next default read surfaces the upstream error.
+func TestReadFailedRefreshSurfacesError(t *testing.T) {
+	for _, k := range []forge.Key{forge.ChangeKey(repoA, 1), forge.RepoOpen(repoA)} {
+		t.Run(k.String(), func(t *testing.T) {
+			c, clk, fake := newTestCache(t)
+			fake.SetChanges(repoA, []forge.Change{openChange(repoA, 1)})
+			mustRead(t, c, k, ReadOpts{})
+
+			boom := errors.New("upstream 502")
+			method := "GetMany"
+			if k.IsList() {
+				method = "ListOpen"
+			}
+			fake.SetError(method, boom)
+			clk.Advance(time.Minute)
+			mustRead(t, c, k, ReadOpts{}) // stale served, refresh fails in background
+			waitCalls(t, fake, method, 2)
+
+			deadline := time.Now().Add(5 * time.Second)
+			for time.Now().Before(deadline) {
+				if _, err := c.Read(context.Background(), k, ReadOpts{}); errors.Is(err, boom) {
+					return
+				}
+				time.Sleep(time.Millisecond)
+			}
+			t.Fatal("failed refresh never surfaced to readers")
+		})
+	}
+}
+
+func TestReadStaleListWithMissingMemberFetches(t *testing.T) {
+	c, clk, fake := newTestCache(t)
+	fake.SetChanges(repoA, []forge.Change{openChange(repoA, 1)})
+	k := forge.RepoOpen(repoA)
+	mustRead(t, c, k, ReadOpts{})
+	fake.SetChanges(repoA, []forge.Change{withTitle(openChange(repoA, 1), "new")})
+	clk.Advance(time.Minute)
+
+	c.mu.Lock()
+	m := c.changes[forge.ChangeKey(repoA, 1)]
+	if m == nil {
+		c.mu.Unlock()
+		t.Fatal("member entry missing")
+	}
+	m.fetchedAt = time.Time{}
+	c.mu.Unlock()
+
+	if res := mustRead(t, c, k, ReadOpts{}); len(res.Changes) != 1 || res.Changes[0].Title != "new" {
+		t.Fatalf("result = %+v, want synchronous refetch", res.Changes)
+	}
+}

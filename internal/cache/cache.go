@@ -55,6 +55,7 @@ type listEntry struct {
 	lastRead      time.Time
 	loadedAt      time.Time
 	poll
+	lastErr error
 }
 
 type Cache struct {
@@ -168,23 +169,33 @@ func (c *Cache) fetch(ctx context.Context, name string, k forge.Key, staleMember
 }
 
 // servableStale reports whether k holds a previously fetched value that a
-// maxAge > 0 read may return while a background refresh runs. Negative and
-// invalidated (zero fetchedAt) entries are not served. Requires c.mu.
+// maxAge > 0 read may return while a background refresh runs. Negative,
+// invalidated (zero fetchedAt) and last-refresh-failed entries are not served,
+// so a persistent upstream error reaches the caller. Requires c.mu.
 func (c *Cache) servableStale(k forge.Key, maxAge time.Duration) bool {
 	if maxAge <= 0 {
 		return false
 	}
 	if k.IsList() {
 		e := c.lists[k]
-		return e != nil && !e.listFetchedAt.IsZero() && !c.listNegative(k, e)
+		if e == nil || e.listFetchedAt.IsZero() || e.lastErr != nil || c.listNegative(k, e) {
+			return false
+		}
+		// A dropped or evicted member would vanish from the served list.
+		for _, r := range e.refs {
+			if m := c.changes[forge.ChangeKey(r.Repo, r.Number)]; m == nil || !m.ok || m.fetchedAt.IsZero() {
+				return false
+			}
+		}
+		return true
 	}
 	e := c.changes[k]
-	return e != nil && e.ok && !e.fetchedAt.IsZero()
+	return e != nil && e.ok && !e.fetchedAt.IsZero() && e.lastErr == nil
 }
 
 // refreshAsync starts a coalesced background refresh of k unless the provider
-// is rate-limit paused. Errors are recorded by the fetch path; the stale value
-// stays served.
+// is rate-limit paused. A failure is recorded as the entry's lastErr, which
+// makes the next read fetch synchronously and surface it.
 func (c *Cache) refreshAsync(name string, k forge.Key, staleMembers []forge.ChangeRef) {
 	c.mu.Lock()
 	skip := c.pause(name) != nil || c.refreshing[k.String()]
@@ -437,6 +448,7 @@ func (c *Cache) fetchList(ctx context.Context, name string, k forge.Key) error {
 	if err != nil {
 		c.mu.Lock()
 		c.notePause(name, err)
+		c.listEntry(k).lastErr = err
 		c.mu.Unlock()
 		return err
 	}
@@ -458,7 +470,7 @@ func (c *Cache) fetchList(ctx context.Context, name string, k forge.Key) error {
 	}
 	e.refs = refs
 	e.listFetchedAt, e.fullAt, e.wroteStart = now, now, start
-	e.backoff = 0
+	e.backoff, e.lastErr = 0, nil
 	return nil
 }
 
