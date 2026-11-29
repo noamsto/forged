@@ -28,6 +28,68 @@ forged pr list -R noamsto/forged --json number,title,headRefName
 forged pr view 12 -R noamsto/forged --json statusCheckRollup,mergeable --max-age 0
 ```
 
+### Fields beyond the basics
+
+Besides the fields in the examples, served in `gh`'s shape: `id`, `body`, `labels`,
+`assignees`, `mergedAt`, `closedAt`, `isCrossRepository`, `additions`, `deletions`,
+`changedFiles`, `createdAt`, `baseRefOid`, `mergeCommit` (`null` until merged),
+`latestReviews`, `reviews`, `comments`, `closingIssuesReferences`. Any field not
+served falls back to `gh`; `commits` is one.
+
+`pr list` takes `--author/-A` (a login, or `@me`), with or without `--head`:
+
+```fish
+forged pr list -R noamsto/forged --author @me --json number,title,reviews,closingIssuesReferences
+```
+
+`reviews` is every review, `latestReviews` one per reviewer. `reviews`,
+`comments` and review threads are fetched only when requested, so ask for them
+only when you need them. On `pr list` they work for at most 50 PRs; a larger
+selection falls back to `gh`, so narrow it with `--author`, `--head` or `--limit`.
+
+Forged-only fields: `gh` rejects them, so they work only through `forged` and
+never succeed through `gh`: when the daemon cannot serve them, `forged` prints an
+error line and the `gh` fallback then fails.
+
+- `reviewThreads`: array of `{id, isResolved, isOutdated, path, line, startLine,
+  resolvedBy, comments, commentsTruncated}`. `line` and `startLine` are `null`
+  when unset; `resolvedBy` is `{login}` or `null`; `comments` items have the
+  shape of `comments` below. Triage unresolved threads with
+  `--jq '.reviewThreads | map(select(.isResolved|not))'`.
+- `checkRuns`: array of `{id, name, workflowName, status, conclusion,
+  detailsUrl, workflowRunId, workflowRunUrl, jobId}` for check runs only
+  (no status contexts). Ids are `0` outside GitHub Actions.
+
+```fish
+forged pr view 12 -R noamsto/forged --json reviewThreads,checkRuns --max-age 0
+```
+
+Keys that differ from `gh`:
+
+- `reviews[]`, `latestReviews[]` omit `includesCreatedEdit` and `reactionGroups`.
+- `comments[]` omit `includesCreatedEdit`, `isMinimized`, `minimizedReason`,
+  `reactionGroups` and `viewerDidAuthor` (depends on identity).
+- `latestReviews[].id` and `.commit.oid` are real values; `gh` returns empty strings.
+- `--author @me` is the daemon's token user, which can differ from `gh`'s.
+
+Always falls back to `gh`:
+
+- `commits`, base-branch check runs, Actions job runner and steps.
+- `pr view` with no target or a branch-name target (use a number or PR URL).
+- `--author` values containing `/` or `[bot]` (`app/dependabot`).
+- `gh search prs`, issue commands, anything that writes. For a cross-repo list
+  of your PRs, query `/v1/search` with `q=author:@me is:pr is:open` (Go:
+  `client.Search`); there is no `forged` command for it.
+- A truncated check rollup, `latestReviews`, closing issues, review threads,
+  comments or reviews. The forged-only `reviewThreads` and `checkRuns` error
+  instead (a truncated `checkRuns` or `reviewThreads` list).
+- A daemon older than the client (its data lacks the new fields). Restart the
+  daemon; forged never serves empty values for them.
+
+A token without Issues read access makes the daemon's GraphQL reads fail
+(list, branch lookup, search, and a single PR fetched in a batch), even when
+you did not ask for `closingIssuesReferences`. The reads then fall back to `gh`.
+
 ## Writing
 
 Mutations stay on `gh` (merge, comment, edit, push). Right after one, refetch the
@@ -123,6 +185,9 @@ forged hooks --config ~/.config/forged/hooks.toml
   beginning with a placeholder expands to a value starting with `-`, checked per
   event, not at config load. Put a literal `--` before such elements
   (`{branch}`).
+- A command's stdin JSON holds the event and the whole change, including
+  `createdAt`, `baseRefOid`, `mergeCommit`, `closingIssues` and check run ids,
+  but never the conversation (threads, comments, all reviews).
 - Event data is attacker controlled: never splice it into `sh -c` scripts.
 - The builtin keeps dirty, untracked, locked or moved-head worktrees, and never
   uses `--force`.
