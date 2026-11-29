@@ -178,7 +178,7 @@ func (c *Cache) servableStale(k forge.Key, maxAge time.Duration) bool {
 	}
 	if k.IsList() {
 		e := c.lists[k]
-		if e == nil || e.listFetchedAt.IsZero() || e.lastErr != nil || c.listNegative(k, e) {
+		if e == nil || e.listFetchedAt.IsZero() || blocksStale(e.lastErr) || c.listNegative(k, e) {
 			return false
 		}
 		// A dropped or evicted member would vanish from the served list.
@@ -190,7 +190,15 @@ func (c *Cache) servableStale(k forge.Key, maxAge time.Duration) bool {
 		return true
 	}
 	e := c.changes[k]
-	return e != nil && e.ok && !e.fetchedAt.IsZero() && e.lastErr == nil
+	return e != nil && e.ok && !e.fetchedAt.IsZero() && !blocksStale(e.lastErr)
+}
+
+// blocksStale reports whether a recorded fetch error stops stale serving. A
+// rate-limit pause is provider-wide and handled by refreshAsync, so it must
+// not make keys that happened to see the 429 behave differently.
+func blocksStale(err error) bool {
+	var rl *forge.RateLimitError
+	return err != nil && !errors.As(err, &rl)
 }
 
 // refreshAsync starts a coalesced background refresh of k unless the provider

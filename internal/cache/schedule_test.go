@@ -327,6 +327,16 @@ func TestSchedPerRefRateLimitPausesProvider(t *testing.T) {
 	if got := totalCalls(fake); got != paused {
 		t.Fatalf("calls from stale Read = %d, want %d", got, paused)
 	}
+	// A default read serves stale during the pause for the key that saw the
+	// 429 and for one that did not.
+	for _, k := range []forge.Key{forge.ChangeKey(repoA, 1), kb} {
+		if _, err := c.Read(context.Background(), k, ReadOpts{}); err != nil {
+			t.Fatalf("default Read of %s during pause err = %v, want stale value", k, err)
+		}
+	}
+	if got := totalCalls(fake); got != paused {
+		t.Fatalf("calls from default Reads = %d, want %d", got, paused)
+	}
 }
 
 func TestSchedEvictsEntriesUnreadForEvictAfter(t *testing.T) {
