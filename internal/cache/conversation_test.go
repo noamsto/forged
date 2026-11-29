@@ -234,7 +234,7 @@ func TestReadConversationsFailureIsNotCachedAndReturned(t *testing.T) {
 	scriptConversation(fake, 1, "new")
 	got := mustReadConversations(t, c, maxAge(time.Hour), convRef(1))
 	wantCalls(t, fake, "Conversations", 3)
-	if got[0].Conversation.Comments[0].Body != "new" {
+	if got[0].Conversation == nil || got[0].Conversation.Comments[0].Body != "new" {
 		t.Fatalf("conversation = %+v, want the refetched one", got[0].Conversation)
 	}
 }

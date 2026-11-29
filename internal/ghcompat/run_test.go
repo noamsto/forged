@@ -339,7 +339,7 @@ func TestRunServesReviewThreadsRollupAndClosingIssues(t *testing.T) {
 	c := threadedChange()
 	fake := e.serve(t)
 	fake.SetChanges(c.Repo, []forge.Change{c})
-	fake.SetConversation(forge.ChangeRef{Repo: c.Repo, Number: c.Number}, *c.Conversation)
+	setConversation(t, fake, c)
 
 	code, stdout, stderr := e.run(t, "pr", "view", "213", "-R", "noamsto/prdash", "--json", "reviewThreads,statusCheckRollup,closingIssuesReferences")
 	if code != 0 {
@@ -383,7 +383,7 @@ func TestRunServesCommentsAndReviews(t *testing.T) {
 	c := threadedChange()
 	fake := e.serve(t)
 	fake.SetChanges(c.Repo, []forge.Change{c})
-	fake.SetConversation(forge.ChangeRef{Repo: c.Repo, Number: c.Number}, *c.Conversation)
+	setConversation(t, fake, c)
 
 	code, stdout, stderr := e.run(t, "pr", "view", "213", "-R", "noamsto/prdash", "--json", "comments,reviews", "-q", `.comments[0].body + " " + .reviews[0].state`)
 	if code != 0 {
@@ -435,7 +435,7 @@ func TestRunListConversationFields(t *testing.T) {
 	c := threadedChange()
 	fake := e.serve(t)
 	fake.SetChanges(c.Repo, []forge.Change{c})
-	fake.SetConversation(forge.ChangeRef{Repo: c.Repo, Number: c.Number}, *c.Conversation)
+	setConversation(t, fake, c)
 
 	code, stdout, stderr := e.run(t, "pr", "list", "-R", "noamsto/prdash", "-s", "all", "-H", c.Head.Ref, "--json", "number,comments", "-q", ".[0].comments[0].id")
 	if code != 0 {
@@ -444,4 +444,12 @@ func TestRunListConversationFields(t *testing.T) {
 	if stdout != "IC_1\n" {
 		t.Errorf("stdout = %q", stdout)
 	}
+}
+
+func setConversation(t *testing.T, fake *forgetest.Fake, c forge.Change) {
+	t.Helper()
+	if c.Conversation == nil {
+		t.Fatal("change has no conversation")
+	}
+	fake.SetConversation(forge.ChangeRef{Repo: c.Repo, Number: c.Number}, *c.Conversation)
 }

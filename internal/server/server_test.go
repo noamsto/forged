@@ -658,6 +658,9 @@ func TestIncludeConversationOnList(t *testing.T) {
 			t.Fatalf("change %d has no conversation", c.Number)
 		}
 	}
+	if got.Changes[0].Conversation == nil {
+		t.Fatal("change 3 has no conversation")
+	}
 	if th := got.Changes[0].Conversation.ReviewThreads; len(th) != 1 || th[0].ID != "t3" {
 		t.Fatalf("change 3 threads = %+v", th)
 	}

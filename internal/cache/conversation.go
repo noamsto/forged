@@ -64,7 +64,7 @@ func (c *Cache) ReadConversations(ctx context.Context, refs []forge.ChangeRef, o
 	now := c.o.Clock.Now()
 	for i, ref := range refs {
 		e := c.changes[forge.ChangeKey(ref.Repo, ref.Number)]
-		if e != nil && e.convFresh(stampOf(changes[i]), maxAge, now) {
+		if e != nil && e.conv != nil && e.convFresh(stampOf(changes[i]), maxAge, now) {
 			convs[ref] = *e.conv
 			continue
 		}
