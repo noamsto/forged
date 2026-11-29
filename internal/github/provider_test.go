@@ -143,6 +143,8 @@ func TestGetManyBatchesRepoGroupsIntoOnePost(t *testing.T) {
 		"r0:repository(owner:$o0,name:$n0)", "r1:repository(owner:$o1,name:$n1)",
 		"pr5:pullRequest(number:5)", "pr6:pullRequest(number:6)", "pr1:pullRequest(number:1)",
 		"headRefOid", "statusCheckRollup", "autoMergeRequest", "__typename",
+		"latestReviews(first:20){pageInfo{hasNextPage}", "closingIssuesReferences(first:50){pageInfo{hasNextPage}",
+		"createdAt", "baseRefOid", "mergeCommit{oid}", "databaseId", "workflowRun{databaseId url",
 	} {
 		if !strings.Contains(q, want) {
 			t.Errorf("query missing %q:\n%s", want, q)
@@ -257,13 +259,42 @@ func TestMapChange(t *testing.T) {
 		}
 
 		wantReviews := []forge.Review{
-			{Author: forge.Actor{Login: "grace", Name: "Grace Hopper", ID: "MDQ6VXNlcjI="}, State: "approved", SubmittedAt: ts("2024-05-01T10:20:00Z")},
-			{Author: forge.Actor{Login: "copilot", IsBot: true}, State: "commented", SubmittedAt: ts("2024-05-01T10:25:00Z")},
+			{
+				ID: "PRR_kwDOAAAB5a", Author: forge.Actor{Login: "grace", Name: "Grace Hopper", ID: "MDQ6VXNlcjI="}, State: "approved",
+				Body: "Looks good.", SubmittedAt: ts("2024-05-01T10:20:00Z"), AuthorAssociation: "MEMBER",
+				CommitOID: "9f2c1d7e5a3b4c6d8e0f1a2b3c4d5e6f70818293",
+			},
+			{
+				ID: "PRR_kwDOAAAB5b", Author: forge.Actor{Login: "copilot", IsBot: true}, State: "commented",
+				SubmittedAt: ts("2024-05-01T10:25:00Z"), AuthorAssociation: "NONE",
+				CommitOID: "1111111111111111111111111111111111111111",
+			},
 		}
 		if !slices.EqualFunc(c.Reviews, wantReviews, func(a, b forge.Review) bool {
-			return a.Author == b.Author && a.State == b.State && a.SubmittedAt.Equal(b.SubmittedAt)
+			return a.ID == b.ID && a.Author == b.Author && a.State == b.State && a.Body == b.Body &&
+				a.SubmittedAt.Equal(b.SubmittedAt) && a.AuthorAssociation == b.AuthorAssociation && a.CommitOID == b.CommitOID
 		}) {
 			t.Errorf("Reviews = %+v, want %+v", c.Reviews, wantReviews)
+		}
+		if c.ReviewsTruncated {
+			t.Error("ReviewsTruncated = true, want false")
+		}
+
+		if !c.CreatedAt.Equal(ts("2024-04-29T09:00:00Z")) || c.Base.SHA != "b5e1a0c9d8f7e6d5c4b3a291807f6e5d4c3b2a19" || c.MergeCommit != "" {
+			t.Errorf("createdAt/base.sha/mergeCommit = %v / %q / %q", c.CreatedAt, c.Base.SHA, c.MergeCommit)
+		}
+		wantIssues := []forge.IssueRef{
+			{
+				ID: "I_kwDOAAAB41", Number: 41, URL: "https://github.com/acme/alpha/issues/41", Title: "Uploads fail on flaky networks",
+				State: forge.StateOpen, Repo: alpha, RepoID: "R_kgDOAAAB", OwnerID: "O_kgDOAAAA",
+			},
+			{
+				ID: "I_kwDOAAAC07", Number: 7, URL: "https://github.com/acme/beta/issues/7", Title: "Track upload retries",
+				State: forge.StateClosed, Repo: beta, RepoID: "R_kgDOAAAC", OwnerID: "O_kgDOAAAA",
+			},
+		}
+		if !slices.Equal(c.ClosingIssues, wantIssues) || c.ClosingIssuesTruncated {
+			t.Errorf("ClosingIssues = %+v truncated=%v, want %+v", c.ClosingIssues, c.ClosingIssuesTruncated, wantIssues)
 		}
 
 		am := c.AutoMerge
@@ -288,11 +319,13 @@ func TestMapChange(t *testing.T) {
 				Kind: "check", Name: "build", Workflow: "CI", URL: "https://github.com/acme/alpha/actions/runs/100/job/1",
 				Status: "completed", Conclusion: "success",
 				StartedAt: ts("2024-05-01T10:01:00Z"), CompletedAt: ts("2024-05-01T10:05:00Z"),
+				ID: 7001, RunID: 100, RunURL: "https://github.com/acme/alpha/actions/runs/100", JobID: 1,
 			},
 			{
 				Kind: "check", Name: "integration", Workflow: "CI", URL: "https://github.com/acme/alpha/actions/runs/100/job/2",
 				Status: "in_progress", Conclusion: "",
 				StartedAt: ts("2024-05-01T10:06:00Z"),
+				ID:        7002, RunID: 100, RunURL: "https://github.com/acme/alpha/actions/runs/100", JobID: 2,
 			},
 			{
 				Kind: "status", Name: "ci/lint", URL: "https://lint.example.com/runs/7",
@@ -310,7 +343,8 @@ func TestMapChange(t *testing.T) {
 			r := c.Checks.Runs[i]
 			if r.Kind != w.Kind || r.Name != w.Name || r.Workflow != w.Workflow || r.URL != w.URL ||
 				r.Status != w.Status || r.Conclusion != w.Conclusion ||
-				!r.StartedAt.Equal(w.StartedAt) || !r.CompletedAt.Equal(w.CompletedAt) {
+				!r.StartedAt.Equal(w.StartedAt) || !r.CompletedAt.Equal(w.CompletedAt) ||
+				r.ID != w.ID || r.RunID != w.RunID || r.RunURL != w.RunURL || r.JobID != w.JobID {
 				t.Errorf("run %d = %+v, want %+v", i, r, w)
 			}
 		}
@@ -334,6 +368,13 @@ func TestMapChange(t *testing.T) {
 		if len(c.Reviews) != 0 {
 			t.Errorf("Reviews = %+v, want none", c.Reviews)
 		}
+		if c.MergeCommit != "ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12" || !c.CreatedAt.Equal(ts("2024-04-28T07:00:00Z")) ||
+			c.Base.SHA != "c0ffee0123456789abcdef0123456789abcdef01" {
+			t.Errorf("mergeCommit/createdAt/base.sha = %q / %v / %q", c.MergeCommit, c.CreatedAt, c.Base.SHA)
+		}
+		if len(c.ClosingIssues) != 0 || c.ClosingIssuesTruncated {
+			t.Errorf("ClosingIssues = %+v truncated=%v, want none", c.ClosingIssues, c.ClosingIssuesTruncated)
+		}
 		if c.Checks.Rollup != forge.RollupNone || len(c.Checks.Runs) != 0 || c.Checks.Truncated {
 			t.Errorf("checks = %+v, want none/empty/not truncated", c.Checks)
 		}
@@ -348,8 +389,21 @@ func TestMapChange(t *testing.T) {
 		if c.Checks.Rollup != forge.RollupFail || c.Checks.Truncated {
 			t.Errorf("rollup = %q truncated=%v, want fail/false", c.Checks.Rollup, c.Checks.Truncated)
 		}
-		if len(c.Checks.Runs) != 1 || c.Checks.Runs[0].Conclusion != "failure" || c.Checks.Runs[0].Workflow != "Test" {
+		if len(c.Checks.Runs) != 3 || c.Checks.Runs[0].Conclusion != "failure" || c.Checks.Runs[0].Workflow != "Test" ||
+			c.Checks.Runs[0].ID != 8001 || c.Checks.Runs[0].RunID != 200 || c.Checks.Runs[0].JobID != 1 {
 			t.Errorf("runs = %+v", c.Checks.Runs)
+		}
+		if r := c.Checks.Runs[1]; r.ID != 9001 || r.RunID != 0 || r.RunURL != "" || r.JobID != 0 || r.Workflow != "" {
+			t.Errorf("run outside Actions = %+v, want only the check id", r)
+		}
+		if r := c.Checks.Runs[2]; r.ID != 9002 || r.RunID != 200 || r.JobID != 0 {
+			t.Errorf("run whose details url names another run = %+v, want runId 200 and no jobId", r)
+		}
+		if !c.ReviewsTruncated {
+			t.Error("ReviewsTruncated = false, want true when latestReviews has a next page")
+		}
+		if !c.ClosingIssuesTruncated || len(c.ClosingIssues) != 1 || c.ClosingIssues[0].Number != 1 {
+			t.Errorf("ClosingIssues = %+v truncated=%v, want 1 issue and truncated", c.ClosingIssues, c.ClosingIssuesTruncated)
 		}
 	})
 }
@@ -678,6 +732,20 @@ func TestListOpenPartialErrorFails(t *testing.T) {
 	p, _ := newProvider(t, func(w http.ResponseWriter, _ gqlRequest, _ int) { _, _ = w.Write([]byte(resp)) })
 	if _, err := p.ListOpen(context.Background(), alpha); err == nil {
 		t.Fatal("ListOpen err = nil, want the partial error")
+	}
+}
+
+// A token without Issues read access makes GitHub report an error scoped to
+// closingIssuesReferences; it fails the whole list rather than caching PRs
+// that silently lack their linked issues.
+func TestListOpenClosingIssuesErrorFails(t *testing.T) {
+	resp := `{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[
+			{"number":5,"url":"https://github.com/acme/alpha/pull/5","state":"OPEN","closingIssuesReferences":null}]}}},
+		"errors":[{"type":"FORBIDDEN","path":["repository","pullRequests","nodes",0,"closingIssuesReferences"],"message":"Resource not accessible by personal access token"}]}`
+	p, _ := newProvider(t, func(w http.ResponseWriter, _ gqlRequest, _ int) { _, _ = w.Write([]byte(resp)) })
+	_, err := p.ListOpen(context.Background(), alpha)
+	if err == nil || !strings.Contains(err.Error(), "Resource not accessible") {
+		t.Fatalf("ListOpen err = %v, want the closingIssuesReferences error", err)
 	}
 }
 

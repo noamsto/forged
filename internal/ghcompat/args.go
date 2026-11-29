@@ -20,6 +20,7 @@ type Request struct {
 	Number int
 	URL    string
 	Head   string
+	Author string // a login or "@me"
 	State  string
 	Limit  int
 	Fields []string
@@ -39,12 +40,12 @@ var (
 
 	longFlags = map[string]string{
 		"repo": "repo", "json": "json", "jq": "jq", "max-age": "max-age",
-		"head": "head", "state": "state", "limit": "limit",
+		"head": "head", "state": "state", "limit": "limit", "author": "author",
 	}
 	shortFlags = map[string]string{
-		"R": "repo", "q": "jq", "H": "head", "s": "state", "L": "limit",
+		"R": "repo", "q": "jq", "H": "head", "s": "state", "L": "limit", "A": "author",
 	}
-	listOnlyFlags = map[string]bool{"head": true, "state": true, "limit": true}
+	listOnlyFlags = map[string]bool{"head": true, "state": true, "limit": true, "author": true}
 )
 
 // Parse maps gh's argv (after the program name) onto a Request, or reports why
@@ -167,6 +168,14 @@ func parseViewTarget(req *Request, positional []string) *Fallback {
 
 func parseListOptions(req *Request, flags map[string]string) *Fallback {
 	req.Head = flags["head"]
+	if a, ok := flags["author"]; ok {
+		// Bots are stored as bare logins, so gh's app/<name> spelling and
+		// <name>[bot] cannot be matched.
+		if a == "" || strings.Contains(a, "/") || strings.Contains(a, "[bot]") {
+			return fallbackf("unsupported --author %q", a)
+		}
+		req.Author = a
+	}
 	req.State = "open"
 	if s, ok := flags["state"]; ok {
 		req.State = s

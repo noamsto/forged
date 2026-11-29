@@ -57,9 +57,10 @@ func chunkRefs(refs []forge.ChangeRef, max int) [][]repoGroup {
 }
 
 // buildBatchQuery aliases one repository block per group, each holding one
-// aliased PR lookup per number. Owner and name travel as variables, so nothing
-// ref-derived is spliced into the query text; numbers are ints.
-func buildBatchQuery(groups []repoGroup) (string, map[string]any) {
+// aliased PR lookup per number selecting fields. Owner and name travel as
+// variables, so nothing ref-derived is spliced into the query text; numbers
+// are ints.
+func buildBatchQuery(groups []repoGroup, fields string) (string, map[string]any) {
 	vars := make(map[string]any, 2*len(groups))
 	var decl, body strings.Builder
 	for i, g := range groups {
@@ -71,7 +72,7 @@ func buildBatchQuery(groups []repoGroup) (string, map[string]any) {
 		vars[fmt.Sprintf("n%d", i)] = g.Repo.Name
 		fmt.Fprintf(&body, "r%d:repository(owner:$o%d,name:$n%d){", i, i, i)
 		for _, n := range g.Numbers {
-			fmt.Fprintf(&body, "pr%d:pullRequest(number:%d){%s}", n, n, changeFields)
+			fmt.Fprintf(&body, "pr%d:pullRequest(number:%d){%s}", n, n, fields)
 		}
 		body.WriteByte('}')
 	}
@@ -91,22 +92,34 @@ func (p *Provider) GetMany(ctx context.Context, refs []forge.ChangeRef) (map[for
 		valid = append(valid, r)
 	}
 	for _, chunk := range chunkRefs(valid, maxBatch) {
-		p.fetchChunk(ctx, chunk, out)
+		p.fetchChunk(ctx, chunk, changeFields, func(ref forge.ChangeRef, raw json.RawMessage, err error) {
+			if err != nil {
+				out[ref] = forge.Fetched{Err: err}
+				return
+			}
+			var w wirePR
+			if err := json.Unmarshal(raw, &w); err != nil {
+				out[ref] = forge.Fetched{Err: fmt.Errorf("graphql: parse %s#%d: %w", ref.Repo, ref.Number, err)}
+				return
+			}
+			out[ref] = forge.Fetched{Change: mapChange(ref.Repo, w)}
+		})
 	}
 	return out, nil
 }
 
-func (p *Provider) fetchChunk(ctx context.Context, chunk []repoGroup, out map[forge.ChangeRef]forge.Fetched) {
-	set := func(g repoGroup, n int, f forge.Fetched) { out[forge.ChangeRef{Repo: g.Repo, Number: n}] = f }
+// fetchChunk posts one batch selecting fields and calls set exactly once per
+// ref in the chunk, with the ref's raw node or the reason it failed.
+func (p *Provider) fetchChunk(ctx context.Context, chunk []repoGroup, fields string, set func(ref forge.ChangeRef, raw json.RawMessage, err error)) {
 	failAll := func(err error) {
 		for _, g := range chunk {
 			for _, n := range g.Numbers {
-				set(g, n, forge.Fetched{Err: err})
+				set(forge.ChangeRef{Repo: g.Repo, Number: n}, nil, err)
 			}
 		}
 	}
 
-	query, vars := buildBatchQuery(chunk)
+	query, vars := buildBatchQuery(chunk, fields)
 	resp, err := p.post(ctx, query, vars)
 	if err != nil {
 		failAll(err)
@@ -130,35 +143,30 @@ func (p *Provider) fetchChunk(ctx context.Context, chunk []repoGroup, out map[fo
 
 	for i, g := range chunk {
 		alias := fmt.Sprintf("r%d", i)
+		failGroup := func(err error) {
+			for _, n := range g.Numbers {
+				set(forge.ChangeRef{Repo: g.Repo, Number: n}, nil, err)
+			}
+		}
 		block := data[alias]
 		if len(block) == 0 || string(block) == "null" {
-			err := fmt.Errorf("graphql: %s: %s", g.Repo, repoErrorMessage(resp.Errors, alias))
-			for _, n := range g.Numbers {
-				set(g, n, forge.Fetched{Err: err})
-			}
+			failGroup(fmt.Errorf("graphql: %s: %s", g.Repo, repoErrorMessage(resp.Errors, alias)))
 			continue
 		}
 		var prs map[string]json.RawMessage
 		if err := json.Unmarshal(block, &prs); err != nil {
-			err = fmt.Errorf("graphql: parse %s: %w", g.Repo, err)
-			for _, n := range g.Numbers {
-				set(g, n, forge.Fetched{Err: err})
-			}
+			failGroup(fmt.Errorf("graphql: parse %s: %w", g.Repo, err))
 			continue
 		}
 		for _, n := range g.Numbers {
+			ref := forge.ChangeRef{Repo: g.Repo, Number: n}
 			prAlias := fmt.Sprintf("pr%d", n)
 			raw := prs[prAlias]
 			if err := refError(resp.Errors, alias, prAlias, len(raw) == 0 || string(raw) == "null"); err != nil {
-				set(g, n, forge.Fetched{Err: err})
+				set(ref, nil, err)
 				continue
 			}
-			var w wirePR
-			if err := json.Unmarshal(raw, &w); err != nil {
-				set(g, n, forge.Fetched{Err: fmt.Errorf("graphql: parse %s#%d: %w", g.Repo, n, err)})
-				continue
-			}
-			set(g, n, forge.Fetched{Change: mapChange(g.Repo, w)})
+			set(ref, raw, nil)
 		}
 	}
 }

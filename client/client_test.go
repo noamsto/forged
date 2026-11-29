@@ -9,7 +9,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -233,5 +235,205 @@ func TestDefaultSocketUnsetFailsUnavailable(t *testing.T) {
 
 	if _, err := client.New("").Status(context.Background()); !errors.Is(err, client.ErrUnavailable) {
 		t.Fatalf("err = %v, want ErrUnavailable (dialled a path relative to the cwd)", err)
+	}
+}
+
+// oldDaemon answers every list as a daemon that predates author, include,
+// state and limit would: all changes in ascending order, no echo, plus a field
+// this client has never heard of.
+func oldDaemon(t *testing.T, cs []forge.Change) *client.Client {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{"changes": cs, "futureField": map[string]int{"x": 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client.New(serve(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(body)
+	})))
+}
+
+func chg(n int, state forge.State, login string) forge.Change {
+	c := forge.Change{Repo: repo, Number: n, State: state}
+	c.Author.Login = login
+	return c
+}
+
+func numbers(cs []forge.Change) []int {
+	out := make([]int, len(cs))
+	for i, c := range cs {
+		out[i] = c.Number
+	}
+	return out
+}
+
+func TestListRequestParams(t *testing.T) {
+	var got captured
+	sock := serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got.mu.Lock()
+		got.path, got.query = r.URL.Path, r.URL.Query()
+		got.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"changes": []forge.Change{}, "author": "me"})
+	}))
+	cl := client.New(sock)
+	ctx := context.Background()
+
+	for _, tc := range []struct {
+		name string
+		q    client.ListQuery
+		o    client.ReadOptions
+		want url.Values
+	}{
+		{"open", client.ListQuery{}, client.ReadOptions{}, url.Values{"repo": {"github.com/o/r"}, "state": {"open"}}},
+		{"branch", client.ListQuery{Head: "b"}, client.ReadOptions{}, url.Values{"repo": {"github.com/o/r"}, "head": {"b"}}},
+		{"all knobs", client.ListQuery{Head: "b", Author: "@me", State: "merged", Limit: 3}, client.ReadOptions{Conversation: true},
+			url.Values{"repo": {"github.com/o/r"}, "head": {"b"}, "author": {"@me"}, "state": {"merged"}, "limit": {"3"}, "include": {"conversation"}}},
+	} {
+		if _, err := cl.List(ctx, repo, tc.q, tc.o); err != nil && !errors.Is(err, client.ErrStaleDaemon) {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		path, q := got.get()
+		if path != "/v1/changes" || q.Encode() != tc.want.Encode() {
+			t.Errorf("%s: request = %s?%v, want %v", tc.name, path, q, tc.want)
+		}
+	}
+
+	if _, err := cl.Change(ctx, repo, 7, client.ReadOptions{Conversation: true}); !errors.Is(err, client.ErrNotFound) {
+		t.Fatal(err)
+	}
+	if path, q := got.get(); path != "/v1/change" || q.Get("include") != "conversation" {
+		t.Errorf("Change request = %s?%v", path, q)
+	}
+
+	conv := client.ReadOptions{Conversation: true}
+	if _, err := cl.Search(ctx, "github", "is:open", 5, conv); err != nil {
+		t.Fatal(err)
+	}
+	if path, q := got.get(); path != "/v1/search" || q.Has("include") {
+		t.Errorf("Search request = %s?%v, must not send include", path, q)
+	}
+	if _, err := cl.ListOpen(ctx, repo, conv); err != nil {
+		t.Fatal(err)
+	}
+	if _, q := got.get(); q.Has("include") {
+		t.Errorf("ListOpen request = %v, must not send include", q)
+	}
+}
+
+func TestListOldDaemonCannotYieldWrongData(t *testing.T) {
+	ctx := context.Background()
+	all := []forge.Change{
+		chg(1, forge.StateOpen, "alice"), chg(2, forge.StateMerged, "bob"), chg(3, forge.StateOpen, "alice"),
+		chg(4, forge.StateClosed, "alice"), chg(5, forge.StateOpen, "bob"),
+	}
+	cl := oldDaemon(t, all)
+
+	if _, err := cl.List(ctx, repo, client.ListQuery{Author: "alice"}, client.ReadOptions{}); !errors.Is(err, client.ErrStaleDaemon) {
+		t.Errorf("author without echo: err = %v, want ErrStaleDaemon", err)
+	}
+	if _, err := cl.List(ctx, repo, client.ListQuery{Author: "@me"}, client.ReadOptions{}); !errors.Is(err, client.ErrStaleDaemon) {
+		t.Errorf("@me without echo: err = %v, want ErrStaleDaemon", err)
+	}
+	if _, err := cl.List(ctx, repo, client.ListQuery{}, client.ReadOptions{Conversation: true}); !errors.Is(err, client.ErrStaleDaemon) {
+		t.Errorf("include ignored: err = %v, want ErrStaleDaemon", err)
+	}
+	if _, err := cl.Change(ctx, repo, 1, client.ReadOptions{Conversation: true}); !errors.Is(err, client.ErrStaleDaemon) {
+		t.Errorf("Change include ignored: err = %v, want ErrStaleDaemon", err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		q    client.ListQuery
+		want []int
+	}{
+		{"default is open, newest first", client.ListQuery{}, []int{5, 3, 1}},
+		{"limit", client.ListQuery{Limit: 2}, []int{5, 3}},
+		{"head without state keeps every state", client.ListQuery{Head: "b"}, []int{1, 2, 3, 4, 5}},
+		{"head with limit sorts newest first", client.ListQuery{Head: "b", Limit: 2}, []int{5, 4}},
+		{"merged", client.ListQuery{Head: "b", State: "merged"}, []int{2}},
+		{"closed", client.ListQuery{Head: "b", State: "closed"}, []int{4}},
+		{"all with limit", client.ListQuery{Head: "b", State: "all", Limit: 3}, []int{5, 4, 3}},
+	} {
+		got, err := cl.List(ctx, repo, tc.q, client.ReadOptions{})
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if !slices.Equal(numbers(got), tc.want) {
+			t.Errorf("%s = %v, want %v", tc.name, numbers(got), tc.want)
+		}
+	}
+}
+
+func TestListRejectsInvalidQueryBeforeSending(t *testing.T) {
+	var hits atomic.Int32
+	cl := client.New(serve(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]any{"changes": []forge.Change{}})
+	})))
+
+	for _, tc := range []struct {
+		name string
+		q    client.ListQuery
+		want string
+	}{
+		{"unknown state", client.ListQuery{Head: "b", State: "bogus"}, `client: invalid state "bogus"`},
+		{"unknown state without head", client.ListQuery{State: "OPEN"}, `client: invalid state "OPEN"`},
+		{"merged needs head", client.ListQuery{State: "merged"}, `client: state "merged" needs Head`},
+		{"closed needs head", client.ListQuery{State: "closed"}, `client: state "closed" needs Head`},
+		{"all needs head", client.ListQuery{State: "all"}, `client: state "all" needs Head`},
+	} {
+		_, err := cl.List(context.Background(), repo, tc.q, client.ReadOptions{})
+		if err == nil || err.Error() != tc.want {
+			t.Errorf("%s: err = %v, want %q", tc.name, err, tc.want)
+		}
+	}
+	if n := hits.Load(); n != 0 {
+		t.Errorf("daemon got %d requests, want none for invalid queries", n)
+	}
+
+	for _, q := range []client.ListQuery{{}, {State: "open"}, {Head: "b", State: "all"}, {Head: "b", State: "open"}} {
+		if _, err := cl.List(context.Background(), repo, q, client.ReadOptions{}); err != nil {
+			t.Errorf("List(%+v): %v", q, err)
+		}
+	}
+}
+
+func TestListChecksAuthorEchoAndChanges(t *testing.T) {
+	reply := func(echo string, cs ...forge.Change) *client.Client {
+		return client.New(serve(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{"changes": cs, "author": echo})
+		})))
+	}
+	ctx := context.Background()
+
+	got, err := reply("Alice", chg(1, forge.StateOpen, "alice")).List(ctx, repo, client.ListQuery{Author: "ALICE"}, client.ReadOptions{})
+	if err != nil || len(got) != 1 {
+		t.Fatalf("case-insensitive match = %v, %v", got, err)
+	}
+	got, err = reply("bob", chg(1, forge.StateOpen, "Bob")).List(ctx, repo, client.ListQuery{Author: "@me"}, client.ReadOptions{})
+	if err != nil || len(got) != 1 {
+		t.Fatalf("@me match = %v, %v", got, err)
+	}
+	if _, err = reply("bob", chg(1, forge.StateOpen, "alice")).List(ctx, repo, client.ListQuery{Author: "@me"}, client.ReadOptions{}); !errors.Is(err, client.ErrStaleDaemon) {
+		t.Errorf("foreign change under @me echo: err = %v, want ErrStaleDaemon", err)
+	}
+	if _, err = reply("alice", chg(1, forge.StateOpen, "alice")).List(ctx, repo, client.ListQuery{Author: "bob"}, client.ReadOptions{}); !errors.Is(err, client.ErrStaleDaemon) {
+		t.Errorf("echo of another login: err = %v, want ErrStaleDaemon", err)
+	}
+}
+
+func TestListAgainstRealServer(t *testing.T) {
+	fake := forgetest.New()
+	o := cache.DefaultOptions()
+	o.Clock = clock.NewFake(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC))
+	o.BatchWindow = 0
+	c := cache.New(map[string]forge.Provider{"github/github.com": fake}, o)
+	fake.SetViewer("alice")
+	fake.SetChanges(repo, []forge.Change{chg(1, forge.StateOpen, "alice"), chg(2, forge.StateOpen, "bob"), chg(3, forge.StateOpen, "Alice")})
+	fake.SetConversation(forge.ChangeRef{Repo: repo, Number: 3}, forge.Conversation{Comments: []forge.Comment{{ID: "c"}}})
+	cl := client.New(serve(t, server.New(c, "v1")))
+
+	got, err := cl.List(context.Background(), repo, client.ListQuery{Author: "@me", Limit: 1}, client.ReadOptions{Conversation: true})
+	if err != nil || len(got) != 1 || got[0].Number != 3 || got[0].Conversation == nil || len(got[0].Conversation.Comments) != 1 {
+		t.Fatalf("List = %+v, %v", got, err)
 	}
 }

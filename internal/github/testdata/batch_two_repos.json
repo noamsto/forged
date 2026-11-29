@@ -13,12 +13,52 @@
         "baseRefName": "main",
         "mergeable": "MERGEABLE",
         "mergeStateStatus": "UNSTABLE",
-        "latestReviews": {"nodes": [
-          {"author": {"__typename": "User", "login": "grace", "id": "MDQ6VXNlcjI=", "name": "Grace Hopper"}, "state": "APPROVED", "submittedAt": "2024-05-01T10:20:00Z"},
-          {"author": {"__typename": "Bot", "login": "copilot"}, "state": "COMMENTED", "submittedAt": "2024-05-01T10:25:00Z"}
+        "latestReviews": {"pageInfo": {"hasNextPage": false}, "nodes": [
+          {
+            "id": "PRR_kwDOAAAB5a",
+            "author": {"__typename": "User", "login": "grace", "id": "MDQ6VXNlcjI=", "name": "Grace Hopper"},
+            "authorAssociation": "MEMBER",
+            "body": "Looks good.",
+            "state": "APPROVED",
+            "submittedAt": "2024-05-01T10:20:00Z",
+            "commit": {"oid": "9f2c1d7e5a3b4c6d8e0f1a2b3c4d5e6f70818293"}
+          },
+          {
+            "id": "PRR_kwDOAAAB5b",
+            "author": {"__typename": "Bot", "login": "copilot"},
+            "authorAssociation": "NONE",
+            "body": "",
+            "state": "COMMENTED",
+            "submittedAt": "2024-05-01T10:25:00Z",
+            "commit": {"oid": "1111111111111111111111111111111111111111"}
+          }
         ]},
         "reviewDecision": null,
         "id": "PR_kwDOAAAB5",
+        "createdAt": "2024-04-29T09:00:00Z",
+        "baseRefOid": "b5e1a0c9d8f7e6d5c4b3a291807f6e5d4c3b2a19",
+        "mergeCommit": null,
+        "closingIssuesReferences": {
+          "pageInfo": {"hasNextPage": false},
+          "nodes": [
+            {
+              "id": "I_kwDOAAAB41",
+              "number": 41,
+              "url": "https://github.com/acme/alpha/issues/41",
+              "title": "Uploads fail on flaky networks",
+              "state": "OPEN",
+              "repository": {"id": "R_kgDOAAAB", "name": "alpha", "owner": {"id": "O_kgDOAAAA", "login": "acme"}}
+            },
+            {
+              "id": "I_kwDOAAAC07",
+              "number": 7,
+              "url": "https://github.com/acme/beta/issues/7",
+              "title": "Track upload retries",
+              "state": "CLOSED",
+              "repository": {"id": "R_kgDOAAAC", "name": "beta", "owner": {"id": "O_kgDOAAAA", "login": "acme"}}
+            }
+          ]
+        },
         "mergedAt": null,
         "closedAt": "2024-05-01T11:00:00Z",
         "isCrossRepository": true,
@@ -53,8 +93,9 @@
                         "conclusion": "SUCCESS",
                         "startedAt": "2024-05-01T10:01:00Z",
                         "completedAt": "2024-05-01T10:05:00Z",
+                        "databaseId": 7001,
                         "detailsUrl": "https://github.com/acme/alpha/actions/runs/100/job/1",
-                        "checkSuite": {"workflowRun": {"workflow": {"name": "CI"}}}
+                        "checkSuite": {"workflowRun": {"databaseId": 100, "url": "https://github.com/acme/alpha/actions/runs/100", "workflow": {"name": "CI"}}}
                       },
                       {
                         "__typename": "CheckRun",
@@ -63,8 +104,9 @@
                         "conclusion": null,
                         "startedAt": "2024-05-01T10:06:00Z",
                         "completedAt": null,
+                        "databaseId": 7002,
                         "detailsUrl": "https://github.com/acme/alpha/actions/runs/100/job/2",
-                        "checkSuite": {"workflowRun": {"workflow": {"name": "CI"}}}
+                        "checkSuite": {"workflowRun": {"databaseId": 100, "url": "https://github.com/acme/alpha/actions/runs/100", "workflow": {"name": "CI"}}}
                       },
                       {
                         "__typename": "StatusContext",
@@ -100,8 +142,12 @@
         "baseRefName": "main",
         "mergeable": "CONFLICTING",
         "mergeStateStatus": "DIRTY",
-        "latestReviews": {"nodes": []},
+        "latestReviews": {"pageInfo": {"hasNextPage": false}, "nodes": []},
         "reviewDecision": "APPROVED",
+        "createdAt": "2024-04-28T07:00:00Z",
+        "baseRefOid": "c0ffee0123456789abcdef0123456789abcdef01",
+        "mergeCommit": {"oid": "ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12"},
+        "closingIssuesReferences": {"pageInfo": {"hasNextPage": false}, "nodes": []},
         "updatedAt": "2024-04-30T08:00:00Z",
         "autoMergeRequest": null,
         "commits": {
@@ -124,8 +170,24 @@
         "baseRefName": "develop",
         "mergeable": "UNKNOWN",
         "mergeStateStatus": "DRAFT",
-        "latestReviews": {"nodes": []},
+        "latestReviews": {"pageInfo": {"hasNextPage": true}, "nodes": []},
         "reviewDecision": "CHANGES_REQUESTED",
+        "createdAt": "2024-05-02T08:00:00Z",
+        "baseRefOid": "deadbeef0123456789abcdef0123456789abcdef",
+        "mergeCommit": null,
+        "closingIssuesReferences": {
+          "pageInfo": {"hasNextPage": true},
+          "nodes": [
+            {
+              "id": "I_kwDOAAAC01",
+              "number": 1,
+              "url": "https://github.com/acme/beta/issues/1",
+              "title": "Scheduler starves low-priority jobs",
+              "state": "OPEN",
+              "repository": {"id": "R_kgDOAAAC", "name": "beta", "owner": {"id": "O_kgDOAAAA", "login": "acme"}}
+            }
+          ]
+        },
         "updatedAt": "2024-05-02T09:00:00Z",
         "autoMergeRequest": null,
         "commits": {
@@ -144,8 +206,31 @@
                         "conclusion": "FAILURE",
                         "startedAt": "2024-05-02T08:50:00Z",
                         "completedAt": "2024-05-02T08:55:00Z",
+                        "databaseId": 8001,
                         "detailsUrl": "https://github.com/acme/beta/actions/runs/200/job/1",
-                        "checkSuite": {"workflowRun": {"workflow": {"name": "Test"}}}
+                        "checkSuite": {"workflowRun": {"databaseId": 200, "url": "https://github.com/acme/beta/actions/runs/200", "workflow": {"name": "Test"}}}
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "codecov/patch",
+                        "status": "COMPLETED",
+                        "conclusion": "NEUTRAL",
+                        "startedAt": "2024-05-02T08:51:00Z",
+                        "completedAt": "2024-05-02T08:52:00Z",
+                        "databaseId": 9001,
+                        "detailsUrl": "https://ci.example/any/repo/actions/runs/1/job/2",
+                        "checkSuite": {"workflowRun": null}
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "reused",
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2024-05-02T08:53:00Z",
+                        "completedAt": "2024-05-02T08:54:00Z",
+                        "databaseId": 9002,
+                        "detailsUrl": "https://github.com/acme/beta/actions/runs/999/job/5",
+                        "checkSuite": {"workflowRun": {"databaseId": 200, "url": "https://github.com/acme/beta/actions/runs/200", "workflow": {"name": "Test"}}}
                       }
                     ]
                   }

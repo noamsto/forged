@@ -42,6 +42,33 @@ type changeEntry struct {
 	focusUntil time.Time
 	poll
 	lastErr error
+
+	// conv is the change's conversation, fetched on demand and never
+	// snapshotted; convAt is zero when it is not to be served as fresh.
+	conv      *forge.Conversation
+	convAt    time.Time
+	convStamp convStamp
+	// convEpoch changes on Invalidate so a conversation fetch already in
+	// flight cannot mark the entry fresh.
+	convEpoch int
+}
+
+// staleConv stops the conversation counting as fresh, including one being fetched.
+func (e *changeEntry) staleConv() {
+	e.convAt = time.Time{}
+	e.convEpoch++
+}
+
+// convStamp identifies the change state a conversation was fetched for.
+type convStamp struct {
+	updatedAt time.Time
+	headSHA   string
+}
+
+func stampOf(c forge.Change) convStamp { return convStamp{c.UpdatedAt, c.Head.SHA} }
+
+func (s convStamp) equal(o convStamp) bool {
+	return s.updatedAt.Equal(o.updatedAt) && s.headSHA == o.headSHA
 }
 
 // negative reports a definitive absence; a never-fetched entry is not negative.
@@ -69,6 +96,7 @@ type Cache struct {
 	lists        map[forge.Key]*listEntry
 	inflightList map[forge.RepoRef]chan struct{}  // closed when that repo-open fetch has stored
 	paused       map[string]*forge.RateLimitError // by provider name, until RetryAfter
+	viewers      map[string]string                // authenticated login by provider name
 	refreshing   map[string]bool                  // background refreshes in flight, by key
 	subs         map[*subscriber]struct{}
 	events       eventLog
@@ -85,6 +113,7 @@ func New(providers map[string]forge.Provider, o Options) *Cache {
 		lists:        map[forge.Key]*listEntry{},
 		inflightList: map[forge.RepoRef]chan struct{}{},
 		paused:       map[string]*forge.RateLimitError{},
+		viewers:      map[string]string{},
 		refreshing:   map[string]bool{},
 		subs:         map[*subscriber]struct{}{},
 		events:       newEventLog(o.Clock.Now(), o.EventBuffer),
@@ -364,16 +393,26 @@ func (c *Cache) staleMembers(k forge.Key, maxAge time.Duration) []forge.ChangeRe
 // The shared fetch runs detached from any one reader's ctx so a cancelling
 // reader cannot fail the others that joined it.
 func (c *Cache) flight(ctx context.Context, key string, timeout time.Duration, fn func(context.Context) error) error {
+	_, err := flightValue(ctx, c, key, timeout, func(fctx context.Context) (struct{}, error) {
+		return struct{}{}, fn(fctx)
+	})
+	return err
+}
+
+// flightValue is flight for a fn that returns a value every joined caller gets.
+func flightValue[T any](ctx context.Context, c *Cache, key string, timeout time.Duration, fn func(context.Context) (T, error)) (T, error) {
 	ch := c.flights.DoChan(key, func() (any, error) {
 		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 		defer cancel()
-		return nil, fn(fctx)
+		return fn(fctx)
 	})
 	select {
 	case r := <-ch:
-		return r.Err
+		v, _ := r.Val.(T)
+		return v, r.Err
 	case <-ctx.Done():
-		return ctx.Err()
+		var zero T
+		return zero, ctx.Err()
 	}
 }
 
@@ -524,6 +563,7 @@ func (c *Cache) storeNegative(start, now time.Time, ref forge.ChangeRef) {
 	}
 	e.val, e.ok, e.fetchedAt, e.fullAt, e.wroteStart = forge.Change{}, false, now, now, start
 	e.lastErr, e.backoff = nil, 0
+	e.conv, e.convAt = nil, time.Time{}
 }
 
 // result builds k's Result from memory. Requires c.mu.

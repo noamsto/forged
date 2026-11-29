@@ -57,3 +57,23 @@ type Provider interface {
 type EventSource interface {
 	Subscribe(ctx context.Context, ref ChangeRef) (<-chan struct{}, error)
 }
+
+// ConversationResult is one Conversations result. Err is nil, ErrNotFound
+// (definitive absence), or the repo/transport error for that ref.
+type ConversationResult struct {
+	Conversation Conversation
+	Err          error
+}
+
+// ConversationProvider is an optional capability: providers that cannot read
+// discussions simply do not implement it.
+type ConversationProvider interface {
+	// Conversations has every requested ref present unless err != nil (whole call failed).
+	Conversations(ctx context.Context, refs []ChangeRef) (map[ChangeRef]ConversationResult, error)
+}
+
+// ViewerProvider is an optional capability: Viewer returns the login of the
+// authenticated user.
+type ViewerProvider interface {
+	Viewer(ctx context.Context) (string, error)
+}

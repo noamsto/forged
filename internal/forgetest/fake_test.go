@@ -3,6 +3,7 @@ package forgetest_test
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -78,6 +79,101 @@ func TestGate(t *testing.T) {
 		_, _ = f.Probe(context.Background(), r)
 	}()
 	if m := <-f.Entered(); m != "Probe" {
+		t.Fatalf("entered %q", m)
+	}
+	select {
+	case <-done:
+		t.Fatal("call finished while gated")
+	case <-time.After(20 * time.Millisecond):
+	}
+	f.Release()
+	<-done
+}
+
+func TestFakeConversations(t *testing.T) {
+	ctx := context.Background()
+	r := forge.RepoRef{Forge: "github", Host: "github.com", Owner: "o", Name: "r"}
+	bad := forge.RepoRef{Forge: "github", Host: "github.com", Owner: "o", Name: "bad"}
+	f := forgetest.New()
+	f.SetChanges(r, []forge.Change{change(r, 1, forge.StateOpen, "a"), change(r, 2, forge.StateOpen, "b")})
+	f.SetChanges(bad, []forge.Change{change(bad, 1, forge.StateOpen, "a")})
+	f.FailRepo(bad, errors.New("boom"))
+
+	want := forge.Conversation{
+		ReviewThreads:    []forge.ReviewThread{{ID: "T_1", Path: "a.go"}},
+		ThreadsTruncated: true,
+	}
+	f.SetConversation(forge.ChangeRef{Repo: r, Number: 2}, want)
+
+	refs := []forge.ChangeRef{{Repo: r, Number: 2}, {Repo: r, Number: 1}, {Repo: r, Number: 9}, {Repo: bad, Number: 1}}
+	got, err := f.Conversations(ctx, refs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res := got[refs[0]]; res.Err != nil || !reflect.DeepEqual(res.Conversation, want) {
+		t.Fatalf("scripted ref = %+v, want %+v", res, want)
+	}
+	if res := got[refs[1]]; res.Err != nil || !reflect.DeepEqual(res.Conversation, forge.Conversation{}) {
+		t.Fatalf("unscripted existing ref = %+v, want empty conversation", res)
+	}
+	if res := got[refs[2]]; !errors.Is(res.Err, forge.ErrNotFound) {
+		t.Fatalf("missing ref err = %v, want ErrNotFound", res.Err)
+	}
+	if res := got[refs[3]]; res.Err == nil || errors.Is(res.Err, forge.ErrNotFound) {
+		t.Fatalf("FailRepo ref err = %v, want the repo error", res.Err)
+	}
+	rec := f.ConversationRefs()
+	if len(rec) != 1 || rec[0][0].Repo != bad || rec[0][3].Number != 9 {
+		t.Fatalf("recorded refs not sorted: %+v", rec)
+	}
+
+	f.SetError("Conversations", errors.New("whole call"))
+	if _, err := f.Conversations(ctx, refs); err == nil {
+		t.Fatal("SetError(Conversations) did not fail the call")
+	}
+	if n := f.Calls("Conversations"); n != 2 {
+		t.Fatalf("Conversations calls = %d, want 2", n)
+	}
+}
+
+func TestFakeViewer(t *testing.T) {
+	ctx := context.Background()
+	f := forgetest.New()
+	f.SetViewer("octo")
+	got, err := f.Viewer(ctx)
+	if err != nil || got != "octo" {
+		t.Fatalf("Viewer = %q, %v; want octo", got, err)
+	}
+	f.SetError("Viewer", errors.New("no auth"))
+	if _, err := f.Viewer(ctx); err == nil {
+		t.Fatal("SetError(Viewer) did not fail the call")
+	}
+	if n := f.Calls("Viewer"); n != 2 {
+		t.Fatalf("Viewer calls = %d, want 2", n)
+	}
+}
+
+func TestFakeImplementsOptionalProviders(t *testing.T) {
+	var p forge.Provider = forgetest.New()
+	if _, ok := p.(forge.ConversationProvider); !ok {
+		t.Error("Fake does not implement forge.ConversationProvider")
+	}
+	if _, ok := p.(forge.ViewerProvider); !ok {
+		t.Error("Fake does not implement forge.ViewerProvider")
+	}
+}
+
+func TestFakeConversationsGate(t *testing.T) {
+	r := forge.RepoRef{Host: "h", Owner: "o", Name: "r"}
+	f := forgetest.New()
+	f.SetChanges(r, []forge.Change{change(r, 1, forge.StateOpen, "a")})
+	f.Gate()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = f.Conversations(context.Background(), []forge.ChangeRef{{Repo: r, Number: 1}})
+	}()
+	if m := <-f.Entered(); m != "Conversations" {
 		t.Fatalf("entered %q", m)
 	}
 	select {

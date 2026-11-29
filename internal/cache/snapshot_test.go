@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -52,6 +53,44 @@ func TestSnapshotRoundTripHonoursOriginalFetchTime(t *testing.T) {
 
 	mustRead(t, c2, k, maxAge(10*time.Second))
 	waitCalls(t, fake, "GetMany", 2)
+}
+
+func TestSnapshotNeverPersistsConversations(t *testing.T) {
+	c, clk, fake := newTestCache(t)
+	fake.SetChanges(repoA, []forge.Change{openChange(repoA, 1)})
+	fake.SetConversation(forge.ChangeRef{Repo: repoA, Number: 1}, forge.Conversation{Comments: []forge.Comment{{Body: "distinctive-comment-body"}}})
+	mustReadConversations(t, c, maxAge(time.Hour), forge.ChangeRef{Repo: repoA, Number: 1})
+	path := saveSnapshot(t, c)
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "distinctive-comment-body") || strings.Contains(string(data), "conversation") {
+		t.Fatalf("snapshot holds a conversation: %s", data)
+	}
+
+	c2 := newPeerCache(clk, fake)
+	if err := c2.LoadSnapshot(path); err != nil {
+		t.Fatalf("LoadSnapshot: %v", err)
+	}
+	got := mustReadConversations(t, c2, maxAge(time.Hour), forge.ChangeRef{Repo: repoA, Number: 1})
+	if got[0].Conversation == nil {
+		t.Fatal("no conversation after load")
+	}
+	wantCalls(t, fake, "Conversations", 2)
+}
+
+func TestSnapshotRejectsOlderVersion(t *testing.T) {
+	c, _, _ := newTestCache(t)
+	path := filepath.Join(t.TempDir(), "snapshot.json")
+	if err := os.WriteFile(path, []byte(`{"version":1,"changes":[],"lists":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := c.LoadSnapshot(path); err == nil || !strings.Contains(err.Error(), "unsupported version 1") {
+		t.Fatalf("LoadSnapshot err = %v, want unsupported version 1", err)
+	}
 }
 
 func TestSnapshotLoadedAfterClockStepBackStillStores(t *testing.T) {

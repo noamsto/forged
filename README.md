@@ -71,6 +71,10 @@ The daemon saves a snapshot of its entries every 60s and on shutdown
 `~/.local/state`), and loads it at start. Loaded entries are cold until read, and
 their max-age is measured from the original fetch time.
 
+The snapshot format is version 2; a snapshot of another version is discarded at
+start, so the first start after an upgrade begins empty. The conversation
+(review threads, comments, all reviews) is never part of the snapshot.
+
 ## Freshness
 
 | Rule | Value |
@@ -96,6 +100,12 @@ Caveats and controls:
   stale, so the next read or tick refetches them instead of all being refetched
   eagerly.
 - `focus=1` on a read keeps a change hot for the lease.
+- The conversation of a change is fetched only when a read asks for it, one
+  provider call for all changes missing a fresh one, and cached per change. It is
+  refetched when the change's `updatedAt` or head differs from when it was
+  fetched, on `invalidate` of the change, of its repo, or of a by-branch list the
+  daemon already holds the change in, or when it is older than the read's max-age
+  (`max_age=0` always refetches). It is not polled.
 - `serve` flags set the lease and the hot and warm intervals; other durations are
   fixed defaults.
 
@@ -106,8 +116,8 @@ JSON over the unix socket. `repo` is `host/owner/name`, for example
 
 | Route | Parameters | Returns |
 | --- | --- | --- |
-| `GET /v1/changes` | `repo`; optional `head` (branch) | Open changes of the repo, or the changes of that branch |
-| `GET /v1/change` | `repo`, `number` (1 to 2147483647) | One change |
+| `GET /v1/changes` | `repo`; optional `head` (branch), `author`, `state`, `limit`, `include` | Open changes of the repo, or the changes of that branch, filtered |
+| `GET /v1/change` | `repo`, `number` (1 to 2147483647); optional `include` | One change |
 | `GET /v1/search` | `forge`, `q`; optional `limit` (default 30, 1..100) | Changes matching a forge search query |
 | `POST /v1/invalidate` | JSON body `{"key": <forge.Key>}`; the key is validated (kind, repo, number range, branch, query, limit) | `{}` after the refetch |
 | `GET /v1/status` | none | `{"version", "stats"}` |
@@ -116,6 +126,38 @@ JSON over the unix socket. `repo` is `host/owner/name`, for example
 The read routes (`changes`, `change`, `search`) also take `max_age` (a Go duration
 such as `1m`, or integer seconds) and `focus=1`. They answer
 `{"changes": [...], "fetchedAt": "...", "negative": false}`.
+
+`GET /v1/changes` parameters:
+
+- `author` is a login (matched case-insensitively) or `@me`, which the daemon
+  resolves to the login of its own token through the GraphQL viewer (once per
+  provider; 501 if the provider cannot). The answer then carries `"author"`, the
+  resolved login, so a client can tell a daemon that applied the filter from an
+  older one that ignored it. Without `head` the filter runs on the repo's open
+  list, which holds at most 1000 PRs, so an author's older PRs beyond that bound
+  are not found. With `head` it runs on that branch's changes (all states, up to
+  100).
+- `state` is `open`, `closed`, `merged` or `all`; any value other than `open`
+  needs `head` (400 otherwise). Without `state`, a `head` lookup returns every
+  state, as before.
+- `limit` is 1..100 and applies after `author` and `state`, newest (highest
+  number) first.
+- `include=conversation` attaches `conversation` (`reviewThreads`, `comments`,
+  `reviews` and `threadsTruncated`, `commentsTruncated`, `reviewsTruncated`
+  flags) to each change. It is capped at 50 changes per response (400 when the
+  selection is larger, so combine it with `limit`). `GET /v1/change` takes it
+  too. `include` is a comma list of which only `conversation` exists; any other
+  value is 400, and `GET /v1/search` rejects `include` with 400. A provider
+  without conversations answers 501.
+
+Changes also carry `createdAt`, `base.sha`, `mergeCommit`, `closingIssues`
+(with `closingIssuesTruncated`), reviews with `id`, `authorAssociation` and
+`commitOid`, and check runs with `id`, `runId`, `runUrl` and `jobId`.
+
+The API changes only by addition. Clients must ignore unknown response fields
+and the server ignores unknown query parameters, so a client talking to an older
+daemon gets a successful answer that lacks the new data. Clients that depend on
+a parameter check the answer (see Go client) instead of trusting it.
 
 Errors are `{"error": "..."}` with these codes:
 
@@ -154,18 +196,63 @@ the real `gh` unchanged (it replaces the process via exec), so you can alias
 | Supported | Notes |
 | --- | --- |
 | `pr view <number or https://github.com/o/r/pull/N>` | `--json` with fields is required |
-| `pr list` | open PRs by default; `--head`, `--state open\|closed\|merged\|all`, `--limit` (default 30) |
-| `-R/--repo`, `--json`, `--jq/-q` | `-H`, `-s`, `-L` are the short forms of `--head`, `--state`, `--limit` |
+| `pr list` | open PRs by default; `--head`, `--author` (a login or `@me`), `--state open\|closed\|merged\|all`, `--limit` (default 30) |
+| `-R/--repo`, `--json`, `--jq/-q` | `-H`, `-A`, `-s`, `-L` are the short forms of `--head`, `--author`, `--state`, `--limit` |
 | `--max-age DURATION` | forged only; also `FORGED_MAX_AGE` |
 
 `--json` fields: `number`, `url`, `title`, `state`, `isDraft`, `headRefName`,
 `headRefOid`, `baseRefName`, `mergeable`, `mergeStateStatus`, `reviewDecision`,
-`statusCheckRollup`, `autoMergeRequest`, `updatedAt`, `author`.
+`statusCheckRollup`, `autoMergeRequest`, `updatedAt`, `author`, `id`, `labels`,
+`assignees`, `mergedAt`, `closedAt`, `isCrossRepository`, `body`, `additions`,
+`deletions`, `changedFiles`, `createdAt`, `baseRefOid`, `mergeCommit`,
+`latestReviews`, `reviews`, `comments`, `closingIssuesReferences`.
+
+`reviews`, `comments` and `reviewThreads` need the conversation, which the daemon
+fetches lazily only for reads that ask for these fields (see Freshness). In
+`pr list` they work for at most 50 PRs (the daemon answers 400 above that, so the
+call falls back to `gh`).
+`--author @me` is the user of the daemon's token, which can differ from the user
+`gh` is logged in as.
+
+Forged-only fields, shaped like gh's connections (top-level JSON arrays). `gh`
+rejects them as unknown JSON fields, so they work only through `forged pr`; when
+the request reaches the daemon and it cannot serve them, `forged` prints its own
+error before the failing `gh` fallback. A request rejected before it reaches the
+daemon (`pr list --state merged --json checkRuns` without `--head`) goes straight
+to `gh`, which rejects the field without a forged error.
+
+- `reviewThreads`: `[{id, isResolved, isOutdated, path, line, startLine,
+  resolvedBy, comments, commentsTruncated}]`. `line` and `startLine` are `null`
+  when unset, `resolvedBy` is `{login}` or `null`, `comments` items have the
+  shape of `comments`. A truncated thread list is an error, since a bare array
+  cannot carry the flag; `commentsTruncated` is per thread.
+- `checkRuns`: `[{id, name, workflowName, status, conclusion, detailsUrl,
+  workflowRunId, workflowRunUrl, jobId}]`, check runs only (no status contexts);
+  `id` is always set, while `workflowRunId` and `jobId` are `0` (and
+  `workflowRunUrl` empty) outside GitHub Actions, and `jobId` is `0` unless the
+  details URL names the same run. `statusCheckRollup` is unchanged.
+
+Known differences from `gh` in the served fields:
+
+| Field | Difference |
+| --- | --- |
+| `reviews[]`, `latestReviews[]` | no `includesCreatedEdit`, `reactionGroups` |
+| `comments[]` | no `includesCreatedEdit`, `isMinimized`, `minimizedReason`, `reactionGroups`, `viewerDidAuthor` (depends on who is asking) |
+| `latestReviews[].id`, `latestReviews[].commit.oid` | real values; `gh`'s recorded output has empty strings |
 
 Falls back to `gh` when:
 
 - the command is not `pr view` or `pr list`, or a flag, field or target is not in
-  the table above;
+  the table above: `commits`, base-branch check runs and Actions job runner or
+  steps (REST data), `gh search prs`, issue commands, writes, `pr view` without a
+  number or URL or with a branch name, and `--author` values containing `/` or
+  `[bot]` (bots are stored as bare logins);
+- a field is served but the data is not exact: a truncated check rollup,
+  `latestReviews`, closing issue list, `comments` or `reviews`, or a missing
+  conversation. Forged-only fields error instead of falling back;
+- the daemon predates the requested fields. GitHub always sets `createdAt`, so a
+  change without it was cached by an older daemon or snapshot; forged then falls
+  back (or errors for forged-only fields) instead of serving empty values;
 - `--state` other than `open` is used with `list` but without `--head`, `--head`
   is combined with `--limit` above 100, or `--state`, `--head` or `--limit` is
   passed to `view`;
@@ -178,6 +265,15 @@ Falls back to `gh` when:
 The fallback drops `--max-age`, which `gh` does not know.
 
 `FORGED_NO_FALLBACK=1` disables the fallback and reports the error instead.
+
+Writes are out of scope: use `gh`. For a cross-repo list of your PRs there is no
+`gh search prs` equivalent in the CLI; query `GET /v1/search` or `client.Search`
+with `q=is:pr is:open author:@me`.
+
+A token without Issues read access makes GraphQL return an error scoped to
+`closingIssuesReferences`. Forged treats it as failing the whole list, by-branch
+and search response, and the single PR on batch reads, so every read fails
+(and `forged pr` falls back to `gh`) even if the field was not requested.
 
 Divergences from `gh`: output is indented on a TTY but not colored; empty
 lists are `[]` rather than `null`; multi-remote repositories are not resolved the
@@ -308,7 +404,9 @@ The command gets `FORGED_EVENT_TYPE`, `FORGED_REPO`, `FORGED_NUMBER`,
 `FORGED_URL`, `FORGED_OLD`, `FORGED_NEW`, `FORGED_BRANCH`, `FORGED_BASE`,
 `FORGED_SHA`, `FORGED_TITLE` and `FORGED_AUTHOR`. Inherited `FORGED_*`
 variables are removed, except `FORGED_SOCKET`, so the command reaches the same
-daemon. Stdin is JSON, the event and the change as the daemon serves them:
+daemon. Stdin is JSON, the event and the change as the daemon serves them (the whole
+change: it includes `createdAt`, `base.sha`, `mergeCommit`, `closingIssues` and
+check run ids, and never the conversation):
 
 ```json
 {"event": {"seq": 1, "type": "state.changed", "repo": {}, "number": 7, "old": "open", "new": "merged"}, "change": {}}
@@ -429,9 +527,26 @@ if errors.Is(err, client.ErrUnavailable) {
 }
 ```
 
-`Change`, `ListOpen`, `ByBranch`, `Search`, `Invalidate`, `Status` and `Subscribe`
+`Change`, `ListOpen`, `ByBranch`, `List`, `Search`, `Invalidate`, `Status` and `Subscribe`
 (a channel of `forge.ChangeEvent`; number 0 watches the whole repo) map to the routes
 above. `ErrNotFound` means 404; other non-2xx responses are `*APIError`.
+
+`List(ctx, repo, client.ListQuery{Head, Author, State, Limit}, opts)` maps to
+`/v1/changes`. `ReadOptions.Conversation` sets `include=conversation` on `Change`
+and `List` and fills `Change.Conversation` (review threads, comments, all
+reviews); other reads ignore it. `List` re-checks the answer: it applies `State`
+and `Limit` itself, and returns `ErrStaleDaemon` when the daemon ignored
+`Author` or `Conversation` (an older daemon), as does `Change` for
+`Conversation`. A stale daemon never yields a silently unfiltered or empty
+result; `forged pr` turns the error into the `gh` fallback.
+
+```go
+changes, err := cl.List(ctx, repo, client.ListQuery{Author: "@me", Limit: 20},
+	client.ReadOptions{Conversation: true})
+if errors.Is(err, client.ErrStaleDaemon) {
+	// restart the daemon, or go to the forge directly
+}
+```
 
 ## Out of scope
 
@@ -441,7 +556,8 @@ above. `ErrNotFound` means 404; other non-2xx responses are `*APIError`.
   falls back to `gh` for other hosts.
 - `gh event listen`: the provider reports an events capability flag, but no push
   event source is implemented.
-- Forge writes and mutations (hooks run local commands only), PR details, threads and files, remote daemons, other
+- Forge writes and mutations (hooks run local commands only), PR files and commits,
+  base-branch check runs, Actions job runner and steps, remote daemons, other
   forges.
 
 ## Development

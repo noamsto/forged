@@ -1,0 +1,582 @@
+{
+ "change": {
+  "id": "PR_kwDODKw3uc8AAAABKeocNg",
+  "number": 14815,
+  "url": "https://github.com/cli/cli/pull/14815",
+  "title": "fix(gh auth status): explain expired expiring tokens with `--no-refresh`",
+  "author": {
+   "__typename": "User",
+   "login": "babakks",
+   "id": "MDQ6VXNlcjM2NzI4OTMx",
+   "name": "Babak K. Shandiz"
+  },
+  "state": "MERGED",
+  "isDraft": false,
+  "headRefName": "babakks/auth-status-expired-hint",
+  "headRefOid": "ab3efc24f8e74f7588f06d0d368d31279166950d",
+  "baseRefName": "trunk",
+  "mergeable": "UNKNOWN",
+  "mergeStateStatus": "UNKNOWN",
+  "reviewDecision": "APPROVED",
+  "createdAt": "2026-10-24T18:51:08Z",
+  "updatedAt": "2026-11-11T16:40:08Z",
+  "mergedAt": "2026-10-26T18:02:47Z",
+  "closedAt": "2026-10-26T18:02:47Z",
+  "isCrossRepository": false,
+  "body": "<!--\nThank you for contributing to GitHub CLI!\n\nIf you are proposing a fix for a security issue, STOP and follow .github/SECURITY.md instead.\n\nKeep the entire pull request self-contained, reviewer-facing, and diegetic: describe the\nchange, rationale, and evidence within the context of the repository and pull request. Do not\nnarrate how the pull request was produced or refer to private conversations, prior agent work,\nor other behind-the-scenes context. Omit those details unless they materially affect review;\nif they do, state the relevant fact and its significance directly.\n-->\n\n<!-- List related issues here. Use `fixes` or `closes` keywords to associate an issue number. -->\n\nFixes #14814\n\n### Description\n\n<!--\nWhat's the problem? How are we addressing it?\n\nWrite for a reviewer who has not worked in this part of the codebase. Give them the\nbackground they need before the problem makes sense, and avoid jargon.\n-->\n\n`gh auth status` refreshes expiring OAuth tokens (`gh auth login --expiring`) automatically, unless `--no-refresh` is given. With `--no-refresh`, an access token past its expiry time is sent as is to the scope check, the API answers 401, and the entry falls into the generic error branch. The output then claims the token is invalid and suggests `gh auth refresh`, which runs the full interactive OAuth flow again. In reality the token has only expired, and dropping `--no-refresh` (or running any other gh command) renews it.\n\nThis change detects that case and explains it instead:\n\nBefore:\n\n```\ngithub.com\n  X Failed to log in to github.com account monalisa (keyring)\n  - Active account: true\n  - The token in keyring is invalid.\n  - To re-authenticate, run: gh auth refresh -h github.com\n  - To forget about this account, run: gh auth logout -h github.com -u monalisa\n```\n\nAfter:\n\n```\ngithub.com\n  X Token for github.com account monalisa (keyring) has expired\n  - Active account: true\n  - Expiring token that gh refreshes automatically\n  - Token expires: 2026-10-24T17:50:55Z (expired about 1 hour ago)\n  - Refresh token expires: 2027-04-24T09:50:54Z (in about 6 months)\n  - To refresh it, run gh auth status (without --no-refresh)\n```\n\nIf the refresh token has also expired, the last line suggests `gh auth login -h <host>` instead, since a refresh can no longer succeed.\n\n### How did you test this change?\n\n<!--\nReport only actions you actually performed and results you actually observed, using factual\nfirst-person language (for example, \"I ran...\" and \"I saw...\"). Do not present planned,\nhypothetical, inferred, or merely expected scenarios as testing.\n\nAutomated test results do not belong here. Passing unit tests, `go test ./...` output, and\ncoverage numbers tell a reviewer nothing they cannot see from CI, so do not paste them.\n\nIf you did not exercise the changed behavior, write `Not tested` and explain why.\n\nUse one or more of these, whichever communicates best:\n\n1. Screenshots or GIFs of the real command running. Preferred whenever the change is visible\n   in terminal output. If output changed, show it before and after.\n2. Given/When/Then scenarios, but only when you actually executed the steps. For example:\n   Given I was in a repo with no open pull requests\n   When I ran `gh pr list`\n   Then I saw \"no open pull requests in cli/cli\"\n3. A natural language walkthrough of what you did by hand, the states you covered, and what\n   you saw, including error and edge cases.\n\nIf you leave this empty, your pull request will very likely be closed.\n-->\n\nWith an expiring token whose access token had already expired, I ran `gh auth status --no-refresh` using a binary built from this branch and saw:\n\n```\ngithub.com\n  X Token for github.com account monalisa (keyring) has expired\n  - Active account: true\n  - Expiring token that gh refreshes automatically\n  - Token expires: 2026-10-25T17:50:58Z (expired about 41 minutes ago)\n  - Refresh token expires: 2027-04-25T09:50:58Z (in about 6 months)\n  - To refresh it, run gh auth status (without --no-refresh)\n```\n\n### Key points\n\n<!--\nTradeoffs you accepted, alternatives you rejected, and anything a reviewer would otherwise have to guess at.\n-->\n\n- The expiry check only runs after the scope check has failed with HTTP 401. A token that the server still accepts (for example, under clock skew) keeps reporting success, a rejected token that has not expired (for example, a revoked one) keeps the existing \"invalid\" wording, and unrelated failures (for example, HTTP 503 or a network error) keep the generic error output.\n- The detection requires `--no-refresh`. Without it, an expired token is refreshed before the scope check, and a rejected refresh token already has its own `refresh_expired` state.\n- The JSON output is unchanged: the entry still has `state: \"error\"` and the raw API error. It already carries `refreshable` and `tokenExpiresAt`, which is enough for scripts to tell the cause apart.\n- The expiry lines are moved into a small `writeExpiry` helper so the success and expired outputs render them identically.\n\n### Notes for reviewers\n\n<!--\nWhere should review start, and what should be read next? Call out anything you are unsure about.\n\nLink related issues or prior discussion, with one sentence on why each matters.\n-->\n\nAll changes are in `pkg/cmd/auth/status/status.go`: start at the `expiredWithoutRefresh` assignment in `buildEntry`, then the new branch at the top of the `authEntryStateError` case in `authEntry.String`. The new test cases sit next to the existing `--no-refresh` cases in `status_test.go`.\n\n### Authorship and follow-up\n\n<!--\nREQUIRED - If you are an AI agent filling in this template, answer \"Who wrote this\" for yourself and answer honestly. For \"Who answers review comments,\" use only a choice the human has explicitly made in the conversation. If no choice has already been established, pause and ask the human to choose one of the three options before creating or updating the pull request. Do not infer the choice from repository ownership, authorship, assignees, prior interactions, or the current operator. After the human answers, check exactly the option they chose; the last option is valid when the human explicitly chooses nobody.\n\nCheck exactly one box in each list.\n-->\n\nWho wrote this:\n\n- [ ] A human wrote it.\n- [x] An agent wrote it under close human direction.\n- [ ] An agent wrote it independently, and no human has guided the implementation beyond the initial prompt.\n\nWho answers review comments:\n\n- [x] @babakks will read and reply directly.\n- [ ] An agent will draft replies and @username will read them before they are posted.\n- [ ] Nobody has explicitly committed to replying.\n\n",
+  "additions": 131,
+  "deletions": 11,
+  "changedFiles": 2,
+  "baseRefOid": "4f2cfe92e3499f8581bf39db77e0a1431fa7b55c",
+  "mergeCommit": {
+   "oid": "63837fb778d6a39f02be0ce76ff89f2bc8d74bdc"
+  },
+  "labels": {
+   "nodes": []
+  },
+  "assignees": {
+   "nodes": []
+  },
+  "latestReviews": {
+   "pageInfo": {
+    "hasNextPage": false
+   },
+   "nodes": [
+    {
+     "id": "PRR_kwDODKw3uc8AAAABUCQFuQ",
+     "author": {
+      "__typename": "Bot",
+      "login": "copilot-pull-request-reviewer"
+     },
+     "authorAssociation": "CONTRIBUTOR",
+     "body": "<!-- ccr-overview-v2 -->\n\n### \ud83d\udfe1 Changes recommended\n\nUnrelated API and transport failures can incorrectly trigger expiry-specific recovery advice.\n\n<details open>\n<summary><strong>1 open issue</strong></summary>\n\n- <picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-dark.svg\"><source media=\"(prefers-color-scheme: light)\" srcset=\"https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-light.svg\"><img src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-light.png\" alt=\"Medium severity\" width=\"62\" height=\"18\" align=\"texttop\"></picture> [Only diagnose credential expiry after HTTP 401](https://github.com/cli/cli/pull/14815#discussion_r4368137845) \u00b7 New\n</details>\n\n<details>\n<summary><strong>What changed in this PR</strong></summary>\n\nThis PR improves `gh auth status --no-refresh` diagnostics for expired OAuth tokens, addressing #14814 while preserving JSON output and exit behavior.\n\n**Changes:**\n- Show expiry details and recovery advice for expired tokens when refresh is disabled.\n- Reuse expiry formatting across successful and expired entries.\n- Add tests for expired access tokens, expired refresh tokens, and rejected unexpired tokens.\n\n| File | Description |\r\n| ---- | ----------- |\r\n| `pkg/\u200bcmd/\u200bauth/\u200bstatus/\u200bstatus.go` | Adds expiry detection, recovery hints, and shared expiry formatting. |\r\n| `pkg/\u200bcmd/\u200bauth/\u200bstatus/\u200bstatus_test.go` | Covers the new diagnostics and existing invalid-token wording. |\n</details>\n\n<sub>Review effort: Balanced</sub>",
+     "state": "COMMENTED",
+     "submittedAt": "2026-10-24T18:54:56Z",
+     "commit": {
+      "oid": "29013b709fc074e90edbca22f58c82fafe10f73c"
+     }
+    },
+    {
+     "id": "PRR_kwDODKw3uc8AAAABUSprdw",
+     "author": {
+      "__typename": "User",
+      "login": "BagToad",
+      "id": "MDQ6VXNlcjQ3Mzk0MjAw",
+      "name": "Kynan Ware"
+     },
+     "authorAssociation": "MEMBER",
+     "body": "",
+     "state": "APPROVED",
+     "submittedAt": "2026-10-26T18:02:22Z",
+     "commit": {
+      "oid": "ab3efc24f8e74f7588f06d0d368d31279166950d"
+     }
+    }
+   ]
+  },
+  "closingIssuesReferences": {
+   "pageInfo": {
+    "hasNextPage": false
+   },
+   "nodes": [
+    {
+     "id": "I_kwDODKw3uc8AAAABZpd4eA",
+     "number": 14814,
+     "url": "https://github.com/cli/cli/issues/14814",
+     "title": "`gh auth status --no-refresh` shows a misleading error for expired tokens",
+     "state": "CLOSED",
+     "repository": {
+      "id": "MDEwOlJlcG9zaXRvcnkyMTI2MTMwNDk=",
+      "name": "cli",
+      "owner": {
+       "id": "MDEyOk9yZ2FuaXphdGlvbjU5NzA0NzEx",
+       "login": "cli"
+      }
+     }
+    }
+   ]
+  },
+  "autoMergeRequest": null,
+  "commits": {
+   "nodes": [
+    {
+     "commit": {
+      "statusCheckRollup": {
+       "state": "SUCCESS",
+       "contexts": {
+        "pageInfo": {
+         "hasNextPage": false
+        },
+        "nodes": [
+         {
+          "__typename": "CheckRun",
+          "databaseId": 121255413747,
+          "name": "label-external",
+          "status": "COMPLETED",
+          "conclusion": "SKIPPED",
+          "startedAt": "2026-10-25T18:35:57Z",
+          "completedAt": "2026-10-25T18:35:57Z",
+          "detailsUrl": "https://github.com/cli/cli/actions/runs/40222009933/job/121255413747",
+          "checkSuite": {
+           "workflowRun": {
+            "databaseId": 40222009933,
+            "url": "https://github.com/cli/cli/actions/runs/40222009933",
+            "workflow": {
+             "name": "PR Triaging"
+            }
+           }
+          }
+         },
+         {
+          "__typename": "CheckRun",
+          "databaseId": 120974092269,
+          "name": "CodeQL-Build (go, manual, ./.github/codeql/codeql-config.yml)",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "startedAt": "2026-10-24T20:05:19Z",
+          "completedAt": "2026-10-24T20:08:24Z",
+          "detailsUrl": "https://github.com/cli/cli/actions/runs/40128213295/job/120974092269",
+          "checkSuite": {
+           "workflowRun": {
+            "databaseId": 40128213295,
+            "url": "https://github.com/cli/cli/actions/runs/40128213295",
+            "workflow": {
+             "name": "Code Scanning"
+            }
+           }
+          }
+         },
+         {
+          "__typename": "CheckRun",
+          "databaseId": 120974093361,
+          "name": "lint",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "startedAt": "2026-10-24T20:05:20Z",
+          "completedAt": "2026-10-24T20:07:47Z",
+          "detailsUrl": "https://github.com/cli/cli/actions/runs/40128213415/job/120974093361",
+          "checkSuite": {
+           "workflowRun": {
+            "databaseId": 40128213415,
+            "url": "https://github.com/cli/cli/actions/runs/40128213415",
+            "workflow": {
+             "name": "Lint"
+            }
+           }
+          }
+         },
+         {
+          "__typename": "CheckRun",
+          "databaseId": 120974092391,
+          "name": "build (ubuntu-latest)",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "startedAt": "2026-10-24T20:05:20Z",
+          "completedAt": "2026-10-24T20:09:28Z",
+          "detailsUrl": "https://github.com/cli/cli/actions/runs/40128213277/job/120974092391",
+          "checkSuite": {
+           "workflowRun": {
+            "databaseId": 40128213277,
+            "url": "https://github.com/cli/cli/actions/runs/40128213277",
+            "workflow": {
+             "name": "Unit and Integration Tests"
+            }
+           }
+          }
+         },
+         {
+          "__typename": "CheckRun",
+          "databaseId": 120974092471,
+          "name": "CodeQL-Build (actions, none, security-and-quality)",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "startedAt": "2026-10-24T20:05:20Z",
+          "completedAt": "2026-10-24T20:06:10Z",
+          "detailsUrl": "https://github.com/cli/cli/actions/runs/40128213295/job/120974092471",
+          "checkSuite": {
+           "workflowRun": {
+            "databaseId": 40128213295,
+            "url": "https://github.com/cli/cli/actions/runs/40128213295",
+            "workflow": {
+             "name": "Code Scanning"
+            }
+           }
+          }
+         },
+         {
+          "__typename": "CheckRun",
+          "databaseId": 120974092370,
+          "name": "build (windows-latest)",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "startedAt": "2026-10-24T20:05:19Z",
+          "completedAt": "2026-10-24T20:14:31Z",
+          "detailsUrl": "https://github.com/cli/cli/actions/runs/40128213277/job/120974092370",
+          "checkSuite": {
+           "workflowRun": {
+            "databaseId": 40128213277,
+            "url": "https://github.com/cli/cli/actions/runs/40128213277",
+            "workflow": {
+             "name": "Unit and Integration Tests"
+            }
+           }
+          }
+         },
+         {
+          "__typename": "CheckRun",
+          "databaseId": 120974092208,
+          "name": "build (macos-latest)",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "startedAt": "2026-10-24T20:05:20Z",
+          "completedAt": "2026-10-24T20:08:24Z",
+          "detailsUrl": "https://github.com/cli/cli/actions/runs/40128213277/job/120974092208",
+          "checkSuite": {
+           "workflowRun": {
+            "databaseId": 40128213277,
+            "url": "https://github.com/cli/cli/actions/runs/40128213277",
+            "workflow": {
+             "name": "Unit and Integration Tests"
+            }
+           }
+          }
+         },
+         {
+          "__typename": "CheckRun",
+          "databaseId": 121255448744,
+          "name": "close-from-default-branch",
+          "status": "COMPLETED",
+          "conclusion": "SKIPPED",
+          "startedAt": "2026-10-25T18:36:06Z",
+          "completedAt": "2026-10-25T18:35:57Z",
+          "detailsUrl": "https://github.com/cli/cli/actions/runs/40222009933/job/121255448744",
+          "checkSuite": {
+           "workflowRun": {
+            "databaseId": 40222009933,
+            "url": "https://github.com/cli/cli/actions/runs/40222009933",
+            "workflow": {
+             "name": "PR Triaging"
+            }
+           }
+          }
+         },
+         {
+          "__typename": "CheckRun",
+          "databaseId": 120974093196,
+          "name": "govulncheck",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "startedAt": "2026-10-24T20:05:20Z",
+          "completedAt": "2026-10-24T20:05:44Z",
+          "detailsUrl": "https://github.com/cli/cli/actions/runs/40128213415/job/120974093196",
+          "checkSuite": {
+           "workflowRun": {
+            "databaseId": 40128213415,
+            "url": "https://github.com/cli/cli/actions/runs/40128213415",
+            "workflow": {
+             "name": "Lint"
+            }
+           }
+          }
+         },
+         {
+          "__typename": "CheckRun",
+          "databaseId": 120974092425,
+          "name": "integration-tests (ubuntu-latest)",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "startedAt": "2026-10-24T20:05:19Z",
+          "completedAt": "2026-10-24T20:06:37Z",
+          "detailsUrl": "https://github.com/cli/cli/actions/runs/40128213277/job/120974092425",
+          "checkSuite": {
+           "workflowRun": {
+            "databaseId": 40128213277,
+            "url": "https://github.com/cli/cli/actions/runs/40128213277",
+            "workflow": {
+             "name": "Unit and Integration Tests"
+            }
+           }
+          }
+         },
+         {
+          "__typename": "CheckRun",
+          "databaseId": 120974092449,
+          "name": "integration-tests (windows-latest)",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "startedAt": "2026-10-24T20:05:20Z",
+          "completedAt": "2026-10-24T20:06:51Z",
+          "detailsUrl": "https://github.com/cli/cli/actions/runs/40128213277/job/120974092449",
+          "checkSuite": {
+           "workflowRun": {
+            "databaseId": 40128213277,
+            "url": "https://github.com/cli/cli/actions/runs/40128213277",
+            "workflow": {
+             "name": "Unit and Integration Tests"
+            }
+           }
+          }
+         },
+         {
+          "__typename": "CheckRun",
+          "databaseId": 120974092344,
+          "name": "integration-tests (macos-latest)",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "startedAt": "2026-10-24T20:05:20Z",
+          "completedAt": "2026-10-24T20:06:21Z",
+          "detailsUrl": "https://github.com/cli/cli/actions/runs/40128213277/job/120974092344",
+          "checkSuite": {
+           "workflowRun": {
+            "databaseId": 40128213277,
+            "url": "https://github.com/cli/cli/actions/runs/40128213277",
+            "workflow": {
+             "name": "Unit and Integration Tests"
+            }
+           }
+          }
+         },
+         {
+          "__typename": "CheckRun",
+          "databaseId": 121255445216,
+          "name": "check-requirements / check-requirements",
+          "status": "COMPLETED",
+          "conclusion": "SKIPPED",
+          "startedAt": "2026-10-25T18:36:05Z",
+          "completedAt": "2026-10-25T18:35:57Z",
+          "detailsUrl": "https://github.com/cli/cli/actions/runs/40222009933/job/121255445216",
+          "checkSuite": {
+           "workflowRun": {
+            "databaseId": 40222009933,
+            "url": "https://github.com/cli/cli/actions/runs/40222009933",
+            "workflow": {
+             "name": "PR Triaging"
+            }
+           }
+          }
+         },
+         {
+          "__typename": "CheckRun",
+          "databaseId": 121255443594,
+          "name": "check-requirements / close-unmet-requirements",
+          "status": "COMPLETED",
+          "conclusion": "SKIPPED",
+          "startedAt": "2026-10-25T18:36:05Z",
+          "completedAt": "2026-10-25T18:35:57Z",
+          "detailsUrl": "https://github.com/cli/cli/actions/runs/40222009933/job/121255443594",
+          "checkSuite": {
+           "workflowRun": {
+            "databaseId": 40222009933,
+            "url": "https://github.com/cli/cli/actions/runs/40222009933",
+            "workflow": {
+             "name": "PR Triaging"
+            }
+           }
+          }
+         },
+         {
+          "__typename": "CheckRun",
+          "databaseId": 121255443975,
+          "name": "close-unmet-requirements",
+          "status": "COMPLETED",
+          "conclusion": "SKIPPED",
+          "startedAt": "2026-10-25T18:36:05Z",
+          "completedAt": "2026-10-25T18:35:57Z",
+          "detailsUrl": "https://github.com/cli/cli/actions/runs/40222009933/job/121255443975",
+          "checkSuite": {
+           "workflowRun": {
+            "databaseId": 40222009933,
+            "url": "https://github.com/cli/cli/actions/runs/40222009933",
+            "workflow": {
+             "name": "PR Triaging"
+            }
+           }
+          }
+         },
+         {
+          "__typename": "CheckRun",
+          "databaseId": 121255413997,
+          "name": "close-no-help-wanted",
+          "status": "COMPLETED",
+          "conclusion": "SKIPPED",
+          "startedAt": "2026-10-25T18:35:57Z",
+          "completedAt": "2026-10-25T18:35:57Z",
+          "detailsUrl": "https://github.com/cli/cli/actions/runs/40222009933/job/121255413997",
+          "checkSuite": {
+           "workflowRun": {
+            "databaseId": 40222009933,
+            "url": "https://github.com/cli/cli/actions/runs/40222009933",
+            "workflow": {
+             "name": "PR Triaging"
+            }
+           }
+          }
+         },
+         {
+          "__typename": "CheckRun",
+          "databaseId": 121255444357,
+          "name": "ready-for-review",
+          "status": "COMPLETED",
+          "conclusion": "SKIPPED",
+          "startedAt": "2026-10-25T18:36:05Z",
+          "completedAt": "2026-10-25T18:35:57Z",
+          "detailsUrl": "https://github.com/cli/cli/actions/runs/40222009933/job/121255444357",
+          "checkSuite": {
+           "workflowRun": {
+            "databaseId": 40222009933,
+            "url": "https://github.com/cli/cli/actions/runs/40222009933",
+            "workflow": {
+             "name": "PR Triaging"
+            }
+           }
+          }
+         },
+         {
+          "__typename": "CheckRun",
+          "databaseId": 120974253113,
+          "name": "CodeQL",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "startedAt": "2026-10-24T20:05:59Z",
+          "completedAt": "2026-10-24T20:06:03Z",
+          "detailsUrl": "https://github.com/cli/cli/runs/120974253113",
+          "checkSuite": {
+           "workflowRun": null
+          }
+         }
+        ]
+       }
+      }
+     }
+    }
+   ]
+  }
+ },
+ "conversation": {
+  "reviewThreads": {
+   "pageInfo": {
+    "hasNextPage": false
+   },
+   "nodes": [
+    {
+     "id": "PRRT_kwDODKw3uc6v6xlI",
+     "isResolved": true,
+     "isOutdated": true,
+     "path": "pkg/cmd/auth/status/status.go",
+     "line": 519,
+     "startLine": 515,
+     "resolvedBy": {
+      "login": "babakks"
+     },
+     "comments": {
+      "pageInfo": {
+       "hasNextPage": false
+      },
+      "nodes": [
+       {
+        "id": "PRRC_kwDODKw3uc8AAAABBFx-dQ",
+        "author": {
+         "__typename": "Bot",
+         "login": "copilot-pull-request-reviewer"
+        },
+        "authorAssociation": "CONTRIBUTOR",
+        "body": "\ud83d\uded1 Requirement: Limit the expiry diagnosis to authentication failures\n\nWith an expired credential and --no-refresh, HTTP 503 responses and non-timeout transport errors also trigger the expiry-specific refresh/login advice, although neither establishes an authentication failure. Require HTTP 401 before setting this flag so unrelated failures retain their existing handling. Add a regression case for an expired credential receiving HTTP 503.",
+        "url": "https://github.com/cli/cli/pull/14815#discussion_r4368137845",
+        "createdAt": "2026-10-24T18:54:56Z",
+        "updatedAt": "2026-10-24T18:54:57Z"
+       },
+       {
+        "id": "PRRC_kwDODKw3uc8AAAABBF_XSQ",
+        "author": {
+         "__typename": "User",
+         "login": "babakks",
+         "id": "MDQ6VXNlcjM2NzI4OTMx",
+         "name": "Babak K. Shandiz"
+        },
+        "authorAssociation": "MEMBER",
+        "body": "Good catch, thanks! Fixed in ab3efc24f: the expiry hint now requires an HTTP 401, and a regression case covers an expired token receiving HTTP 503.",
+        "url": "https://github.com/cli/cli/pull/14815#discussion_r4368357193",
+        "createdAt": "2026-10-24T20:05:55Z",
+        "updatedAt": "2026-10-24T20:05:56Z"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "comments": {
+   "pageInfo": {
+    "hasNextPage": false
+   },
+   "nodes": [
+    {
+     "id": "IC_kwDODKw3uc8AAAABlWfWRg",
+     "author": {
+      "__typename": "User",
+      "login": "anthonioxzxeroz-cpu",
+      "id": "U_kgDODndO7w",
+      "name": "Jorge Marquez"
+     },
+     "authorAssociation": "NONE",
+     "body": "63837fb778d6a39f02be0ce76ff89f2bc8d74bdc",
+     "url": "https://github.com/cli/cli/pull/14815#issuecomment-6801577542",
+     "createdAt": "2026-11-11T16:40:07Z",
+     "updatedAt": "2026-11-11T16:40:07Z"
+    }
+   ]
+  },
+  "reviews": {
+   "pageInfo": {
+    "hasNextPage": false
+   },
+   "nodes": [
+    {
+     "id": "PRR_kwDODKw3uc8AAAABUCQFuQ",
+     "author": {
+      "__typename": "Bot",
+      "login": "copilot-pull-request-reviewer"
+     },
+     "state": "COMMENTED",
+     "body": "<!-- ccr-overview-v2 -->\n\n### \ud83d\udfe1 Changes recommended\n\nUnrelated API and transport failures can incorrectly trigger expiry-specific recovery advice.\n\n<details open>\n<summary><strong>1 open issue</strong></summary>\n\n- <picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-dark.svg\"><source media=\"(prefers-color-scheme: light)\" srcset=\"https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-light.svg\"><img src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-light.png\" alt=\"Medium severity\" width=\"62\" height=\"18\" align=\"texttop\"></picture> [Only diagnose credential expiry after HTTP 401](https://github.com/cli/cli/pull/14815#discussion_r4368137845) \u00b7 New\n</details>\n\n<details>\n<summary><strong>What changed in this PR</strong></summary>\n\nThis PR improves `gh auth status --no-refresh` diagnostics for expired OAuth tokens, addressing #14814 while preserving JSON output and exit behavior.\n\n**Changes:**\n- Show expiry details and recovery advice for expired tokens when refresh is disabled.\n- Reuse expiry formatting across successful and expired entries.\n- Add tests for expired access tokens, expired refresh tokens, and rejected unexpired tokens.\n\n| File | Description |\r\n| ---- | ----------- |\r\n| `pkg/\u200bcmd/\u200bauth/\u200bstatus/\u200bstatus.go` | Adds expiry detection, recovery hints, and shared expiry formatting. |\r\n| `pkg/\u200bcmd/\u200bauth/\u200bstatus/\u200bstatus_test.go` | Covers the new diagnostics and existing invalid-token wording. |\n</details>\n\n<sub>Review effort: Balanced</sub>",
+     "submittedAt": "2026-10-24T18:54:56Z",
+     "authorAssociation": "CONTRIBUTOR",
+     "commit": {
+      "oid": "29013b709fc074e90edbca22f58c82fafe10f73c"
+     }
+    },
+    {
+     "id": "PRR_kwDODKw3uc8AAAABUCfqjQ",
+     "author": {
+      "__typename": "User",
+      "login": "babakks",
+      "id": "MDQ6VXNlcjM2NzI4OTMx",
+      "name": "Babak K. Shandiz"
+     },
+     "state": "COMMENTED",
+     "body": "",
+     "submittedAt": "2026-10-24T20:05:56Z",
+     "authorAssociation": "MEMBER",
+     "commit": {
+      "oid": "ab3efc24f8e74f7588f06d0d368d31279166950d"
+     }
+    },
+    {
+     "id": "PRR_kwDODKw3uc8AAAABUSprdw",
+     "author": {
+      "__typename": "User",
+      "login": "BagToad",
+      "id": "MDQ6VXNlcjQ3Mzk0MjAw",
+      "name": "Kynan Ware"
+     },
+     "state": "APPROVED",
+     "body": "",
+     "submittedAt": "2026-10-26T18:02:22Z",
+     "authorAssociation": "MEMBER",
+     "commit": {
+      "oid": "ab3efc24f8e74f7588f06d0d368d31279166950d"
+     }
+    }
+   ]
+  }
+ }
+}

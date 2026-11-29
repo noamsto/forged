@@ -20,17 +20,23 @@ import (
 // Run serves a `gh pr view|list` invocation from the daemon and returns the
 // exit code. Anything it cannot answer exactly is exec'd to the real gh.
 func Run(args []string, stdout, stderr io.Writer, env func(string) string) int {
-	if err := serve(args, stdout, env); err != nil {
-		return fallback(args, stderr, env, err)
-	}
-	return 0
-}
-
-func serve(args []string, stdout io.Writer, env func(string) string) error {
 	req, fb := Parse(args)
 	if fb != nil {
-		return errors.New(fb.Reason)
+		return fallback(args, stderr, env, errors.New(fb.Reason))
 	}
+	err := serve(req, stdout, env)
+	if err == nil {
+		return 0
+	}
+	// gh rejects forged-only fields, so say why here instead of leaving the
+	// user with gh's "Unknown JSON field".
+	if f := firstForgedOnly(req.Fields); f != "" && env("FORGED_NO_FALLBACK") != "1" {
+		_, _ = fmt.Fprintf(stderr, "forged: %v; %s is a forged extension that gh cannot serve\n", err, f)
+	}
+	return fallback(args, stderr, env, err)
+}
+
+func serve(req Request, stdout io.Writer, env func(string) string) error {
 	ctx := context.Background()
 	dir, err := os.Getwd()
 	if err != nil {
@@ -53,8 +59,8 @@ func serve(args []string, stdout io.Writer, env func(string) string) error {
 		if err != nil {
 			return err
 		}
-		if slices.Contains(req.Fields, "statusCheckRollup") && change.Checks.Truncated {
-			return errors.New("check rollup is truncated")
+		if err := servable(change, req.Fields); err != nil {
+			return err
 		}
 		out = Shape(change, req.Fields)
 	default:
@@ -64,6 +70,9 @@ func serve(args []string, stdout io.Writer, env func(string) string) error {
 		}
 		shaped := make([]map[string]any, 0, len(changes))
 		for _, ch := range changes {
+			if err := servable(ch, req.Fields); err != nil {
+				return err
+			}
 			shaped = append(shaped, Shape(ch, req.Fields))
 		}
 		out = shaped
@@ -84,32 +93,81 @@ func serve(args []string, stdout io.Writer, env func(string) string) error {
 }
 
 func list(ctx context.Context, c *client.Client, repo forge.RepoRef, req Request, opts client.ReadOptions) ([]forge.Change, error) {
-	var changes []forge.Change
-	var err error
-	if req.Head != "" {
-		changes, err = c.ByBranch(ctx, repo, req.Head, opts)
-	} else {
-		changes, err = c.ListOpen(ctx, repo, opts)
+	q := client.ListQuery{Head: req.Head, Author: req.Author, State: req.State}
+	// The daemon rejects limits above maxHeadLimit; SelectList applies the
+	// requested limit either way.
+	if req.Limit <= maxHeadLimit {
+		q.Limit = req.Limit
 	}
+	changes, err := c.List(ctx, repo, q, opts)
 	if err != nil {
 		return nil, err
 	}
 	return SelectList(changes, req.State, req.Limit), nil
 }
 
+// addedFields are the fields that need data older daemons and snapshots lack.
+var addedFields = []string{
+	"createdAt", "baseRefOid", "mergeCommit", "closingIssuesReferences", "checkRuns",
+	"comments", "reviews", "reviewThreads", "latestReviews",
+}
+
+// servable reports why c cannot answer fields exactly. GitHub always sets
+// createdAt, so a zero one marks a change cached before the added fields
+// existed, whose values for them would read as empty rather than unknown.
+func servable(c forge.Change, fields []string) error {
+	has := func(f string) bool { return slices.Contains(fields, f) }
+	conv := conversation(c)
+	switch {
+	case c.CreatedAt.IsZero() && slices.ContainsFunc(fields, func(f string) bool { return slices.Contains(addedFields, f) }):
+		return errors.New("daemon data predates the requested fields; restart forged")
+	case has("statusCheckRollup") && c.Checks.Truncated:
+		return errors.New("check rollup is truncated")
+	case has("checkRuns") && c.Checks.Truncated:
+		return errors.New("check runs are truncated")
+	case has("closingIssuesReferences") && c.ClosingIssuesTruncated:
+		return errors.New("closing issues are truncated")
+	case has("latestReviews") && c.ReviewsTruncated:
+		return errors.New("latest reviews are truncated")
+	case (has("comments") || has("reviews") || has("reviewThreads")) && c.Conversation == nil:
+		return errors.New("conversation is missing")
+	case has("reviewThreads") && conv.ThreadsTruncated:
+		return errors.New("review threads are truncated")
+	case has("comments") && conv.CommentsTruncated:
+		return errors.New("comments are truncated")
+	case has("reviews") && conv.ReviewsTruncated:
+		return errors.New("reviews are truncated")
+	}
+	return nil
+}
+
+func firstForgedOnly(fields []string) string {
+	for _, f := range fields {
+		if forgedOnlyFields[f] {
+			return f
+		}
+	}
+	return ""
+}
+
 func readOptions(req Request, env func(string) string) (client.ReadOptions, error) {
-	if req.MaxAge != nil {
-		return client.ReadOptions{MaxAge: req.MaxAge}, nil
+	o := client.ReadOptions{
+		Conversation: slices.ContainsFunc(req.Fields, func(f string) bool {
+			return f == "comments" || f == "reviews" || f == "reviewThreads"
+		}),
+		MaxAge: req.MaxAge,
 	}
-	v := env("FORGED_MAX_AGE")
-	if v == "" {
-		return client.ReadOptions{}, nil
+	if o.MaxAge != nil {
+		return o, nil
 	}
-	d, err := time.ParseDuration(v)
-	if err != nil {
-		return client.ReadOptions{}, fmt.Errorf("invalid FORGED_MAX_AGE %q", v)
+	if v := env("FORGED_MAX_AGE"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return client.ReadOptions{}, fmt.Errorf("invalid FORGED_MAX_AGE %q", v)
+		}
+		o.MaxAge = &d
 	}
-	return client.ReadOptions{MaxAge: &d}, nil
+	return o, nil
 }
 
 func isTTY(w io.Writer) bool {

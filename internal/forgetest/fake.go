@@ -21,6 +21,9 @@ type Fake struct {
 	failFn   map[string]error
 	calls    map[string]int
 	refs     [][]forge.ChangeRef
+	convs    map[forge.ChangeRef]forge.Conversation
+	convRefs [][]forge.ChangeRef
+	viewer   string
 	gate     chan struct{}
 	entered  chan string
 }
@@ -33,6 +36,7 @@ func New() *Fake {
 		failRepo: map[forge.RepoRef]error{},
 		failFn:   map[string]error{},
 		calls:    map[string]int{},
+		convs:    map[forge.ChangeRef]forge.Conversation{},
 		entered:  make(chan string, 1024),
 	}
 }
@@ -47,6 +51,20 @@ func (f *Fake) SetSearch(q string, cs []forge.Change) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.search[q] = slices.Clone(cs)
+}
+
+// SetConversation scripts the conversation Conversations returns for ref.
+func (f *Fake) SetConversation(ref forge.ChangeRef, c forge.Conversation) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.convs[ref] = c
+}
+
+// SetViewer scripts the login Viewer returns.
+func (f *Fake) SetViewer(login string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.viewer = login
 }
 
 func (f *Fake) SetProbe(r forge.RepoRef, changed bool) {
@@ -97,6 +115,13 @@ func (f *Fake) GetManyRefs() [][]forge.ChangeRef {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.refs)
+}
+
+// ConversationRefs returns the refs of each Conversations call, each sorted by repo, number.
+func (f *Fake) ConversationRefs() [][]forge.ChangeRef {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.convRefs)
 }
 
 // Gate arms a gate: every call entered afterwards blocks until Release.
@@ -189,15 +214,8 @@ func (f *Fake) Get(ctx context.Context, r forge.RepoRef, number int) (forge.Chan
 }
 
 func (f *Fake) GetMany(ctx context.Context, refs []forge.ChangeRef) (map[forge.ChangeRef]forge.Fetched, error) {
-	sorted := slices.Clone(refs)
-	slices.SortFunc(sorted, func(a, b forge.ChangeRef) int {
-		if c := compareRepo(a.Repo, b.Repo); c != 0 {
-			return c
-		}
-		return a.Number - b.Number
-	})
 	f.mu.Lock()
-	f.refs = append(f.refs, sorted)
+	f.refs = append(f.refs, sortedRefs(refs))
 	f.mu.Unlock()
 
 	if err := f.enter(ctx, "GetMany"); err != nil {
@@ -218,6 +236,42 @@ func (f *Fake) GetMany(ctx context.Context, refs []forge.ChangeRef) (map[forge.C
 		out[ref] = forge.Fetched{Err: forge.ErrNotFound}
 	}
 	return out, nil
+}
+
+// Conversations returns the scripted conversation per ref, empty when none
+// was set; refs whose change is absent report ErrNotFound.
+func (f *Fake) Conversations(ctx context.Context, refs []forge.ChangeRef) (map[forge.ChangeRef]forge.ConversationResult, error) {
+	f.mu.Lock()
+	f.convRefs = append(f.convRefs, sortedRefs(refs))
+	f.mu.Unlock()
+
+	if err := f.enter(ctx, "Conversations"); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make(map[forge.ChangeRef]forge.ConversationResult, len(refs))
+	for _, ref := range refs {
+		if err := f.failRepo[ref.Repo]; err != nil {
+			out[ref] = forge.ConversationResult{Err: err}
+			continue
+		}
+		if _, ok := f.lookup(ref.Repo, ref.Number); !ok {
+			out[ref] = forge.ConversationResult{Err: forge.ErrNotFound}
+			continue
+		}
+		out[ref] = forge.ConversationResult{Conversation: f.convs[ref]}
+	}
+	return out, nil
+}
+
+func (f *Fake) Viewer(ctx context.Context) (string, error) {
+	if err := f.enter(ctx, "Viewer"); err != nil {
+		return "", err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.viewer, nil
 }
 
 func (f *Fake) ByBranch(ctx context.Context, r forge.RepoRef, branch string) ([]forge.Change, error) {
@@ -268,6 +322,17 @@ func (f *Fake) lookup(r forge.RepoRef, number int) (forge.Change, bool) {
 		}
 	}
 	return forge.Change{}, false
+}
+
+func sortedRefs(refs []forge.ChangeRef) []forge.ChangeRef {
+	sorted := slices.Clone(refs)
+	slices.SortFunc(sorted, func(a, b forge.ChangeRef) int {
+		if c := compareRepo(a.Repo, b.Repo); c != 0 {
+			return c
+		}
+		return a.Number - b.Number
+	})
+	return sorted
 }
 
 func compareRepo(a, b forge.RepoRef) int {

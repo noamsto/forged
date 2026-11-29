@@ -1,0 +1,110 @@
+{
+  "data": {
+    "r0": {
+      "pr5": {
+        "reviewThreads": {
+          "pageInfo": {"hasNextPage": false},
+          "nodes": [
+            {
+              "id": "PRRT_kwDOAAAB5a",
+              "isResolved": true,
+              "isOutdated": false,
+              "path": "internal/upload/retry.go",
+              "line": 42,
+              "startLine": 40,
+              "resolvedBy": {"login": "grace"},
+              "comments": {
+                "pageInfo": {"hasNextPage": false},
+                "nodes": [
+                  {
+                    "id": "PRRC_kwDOAAAB5a1",
+                    "author": {"__typename": "User", "login": "grace", "id": "MDQ6VXNlcjI=", "name": "Grace Hopper"},
+                    "authorAssociation": "MEMBER",
+                    "body": "Should this back off exponentially?",
+                    "url": "https://github.com/acme/alpha/pull/5#discussion_r1001",
+                    "createdAt": "2024-05-01T10:21:00Z",
+                    "updatedAt": "2024-05-01T10:21:00Z"
+                  },
+                  {
+                    "id": "PRRC_kwDOAAAB5a2",
+                    "author": {"__typename": "User", "login": "ada", "id": "MDQ6VXNlcjE=", "name": "Ada Lovelace"},
+                    "authorAssociation": "OWNER",
+                    "body": "Yes, fixed.",
+                    "url": "https://github.com/acme/alpha/pull/5#discussion_r1002",
+                    "createdAt": "2024-05-01T10:30:00Z",
+                    "updatedAt": "2024-05-01T10:31:00Z"
+                  }
+                ]
+              }
+            },
+            {
+              "id": "PRRT_kwDOAAAB5b",
+              "isResolved": false,
+              "isOutdated": true,
+              "path": "README.md",
+              "line": null,
+              "startLine": null,
+              "resolvedBy": null,
+              "comments": {
+                "pageInfo": {"hasNextPage": true},
+                "nodes": [
+                  {
+                    "id": "PRRC_kwDOAAAB5b1",
+                    "author": null,
+                    "authorAssociation": "NONE",
+                    "body": "Typo here.",
+                    "url": "https://github.com/acme/alpha/pull/5#discussion_r1003",
+                    "createdAt": "2024-05-01T11:00:00Z",
+                    "updatedAt": "2024-05-01T11:00:00Z"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "comments": {
+          "pageInfo": {"hasNextPage": false},
+          "nodes": [
+            {
+              "id": "IC_kwDOAAAB5c1",
+              "author": {"__typename": "Bot", "login": "copilot"},
+              "authorAssociation": "NONE",
+              "body": "Summary of changes.",
+              "url": "https://github.com/acme/alpha/pull/5#issuecomment-2001",
+              "createdAt": "2024-05-01T10:05:00Z",
+              "updatedAt": "2024-05-01T10:06:00Z"
+            }
+          ]
+        },
+        "reviews": {
+          "pageInfo": {"hasNextPage": false},
+          "nodes": [
+            {
+              "id": "PRR_kwDOAAAB5a",
+              "author": {"__typename": "User", "login": "grace", "id": "MDQ6VXNlcjI=", "name": "Grace Hopper"},
+              "state": "CHANGES_REQUESTED",
+              "body": "See inline.",
+              "submittedAt": "2024-05-01T10:22:00Z",
+              "authorAssociation": "MEMBER",
+              "commit": {"oid": "1111111111111111111111111111111111111111"}
+            },
+            {
+              "id": "PRR_kwDOAAAB5b",
+              "author": {"__typename": "User", "login": "grace", "id": "MDQ6VXNlcjI=", "name": "Grace Hopper"},
+              "state": "APPROVED",
+              "body": "",
+              "submittedAt": "2024-05-01T10:40:00Z",
+              "authorAssociation": "MEMBER",
+              "commit": {"oid": "9f2c1d7e5a3b4c6d8e0f1a2b3c4d5e6f70818293"}
+            }
+          ]
+        }
+      },
+      "pr6": {
+        "reviewThreads": {"pageInfo": {"hasNextPage": false}, "nodes": []},
+        "comments": {"pageInfo": {"hasNextPage": false}, "nodes": []},
+        "reviews": {"pageInfo": {"hasNextPage": false}, "nodes": []}
+      }
+    }
+  }
+}

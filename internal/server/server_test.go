@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -81,6 +83,12 @@ func change(n int, branch string) forge.Change {
 
 func rawGet(t *testing.T, sock, path string) int {
 	t.Helper()
+	code, _ := rawGetBody(t, sock, path)
+	return code
+}
+
+func rawGetBody(t *testing.T, sock, path string) (int, []byte) {
+	t.Helper()
 	hc := &http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "unix", sock)
@@ -91,7 +99,11 @@ func rawGet(t *testing.T, sock, path string) int {
 		t.Fatal(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	return resp.StatusCode
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, body
 }
 
 func rawPost(t *testing.T, sock, path, body string) int {
@@ -485,5 +497,271 @@ func TestSearchAbsentLimitDefaultsTo30(t *testing.T) {
 	server.New(c, "v").ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/search?forge=github&q=is:open", nil))
 	if rec.Code != 200 || p.limit != 30 {
 		t.Fatalf("status = %d, provider limit = %d, want 200 and 30", rec.Code, p.limit)
+	}
+}
+
+type listResponse struct {
+	Changes []forge.Change `json:"changes"`
+	Author  *string        `json:"author"`
+}
+
+func getList(t *testing.T, sock, query string) (int, listResponse) {
+	t.Helper()
+	code, body := rawGetBody(t, sock, "/v1/changes?repo=github.com/o/r&"+query)
+	var r listResponse
+	if code == http.StatusOK {
+		if err := json.Unmarshal(body, &r); err != nil {
+			t.Fatalf("decode %s: %v", body, err)
+		}
+	}
+	return code, r
+}
+
+func numbers(cs []forge.Change) []int {
+	out := make([]int, len(cs))
+	for i, c := range cs {
+		out[i] = c.Number
+	}
+	return out
+}
+
+func authored(n int, branch, login string) forge.Change {
+	c := change(n, branch)
+	c.Author.Login = login
+	return c
+}
+
+func TestAuthorFilter(t *testing.T) {
+	h := setup(t)
+	h.fake.SetChanges(repo, []forge.Change{
+		authored(1, "a", "Alice"), authored(2, "b", "bob"), authored(3, "a", "alice"), authored(4, "a", "bob"),
+	})
+
+	code, got := getList(t, h.sock, "author=ALICE")
+	if code != http.StatusOK || !slices.Equal(numbers(got.Changes), []int{3, 1}) {
+		t.Fatalf("author filter = %d %v", code, numbers(got.Changes))
+	}
+	if got.Author == nil || *got.Author != "ALICE" {
+		t.Fatalf("echo = %v, want the requested login", got.Author)
+	}
+
+	code, got = getList(t, h.sock, "author=alice&head=a")
+	if code != http.StatusOK || !slices.Equal(numbers(got.Changes), []int{3, 1}) {
+		t.Fatalf("author+head = %d %v", code, numbers(got.Changes))
+	}
+	code, got = getList(t, h.sock, "author=bob&head=a")
+	if code != http.StatusOK || !slices.Equal(numbers(got.Changes), []int{4}) {
+		t.Fatalf("author=bob+head = %d %v", code, numbers(got.Changes))
+	}
+
+	code, got = getList(t, h.sock, "author=nobody")
+	if code != http.StatusOK || len(got.Changes) != 0 || got.Author == nil {
+		t.Fatalf("no match = %d %v echo %v", code, got.Changes, got.Author)
+	}
+
+	_, got = getList(t, h.sock, "")
+	if got.Author != nil || len(got.Changes) != 4 {
+		t.Fatalf("no author filter: echo %v, %d changes", got.Author, len(got.Changes))
+	}
+}
+
+func TestAuthorMeUsesViewer(t *testing.T) {
+	h := setup(t)
+	h.fake.SetViewer("Bob")
+	h.fake.SetChanges(repo, []forge.Change{authored(1, "a", "alice"), authored(2, "b", "bob")})
+
+	code, got := getList(t, h.sock, "author=@me")
+	if code != http.StatusOK || !slices.Equal(numbers(got.Changes), []int{2}) {
+		t.Fatalf("@me = %d %v", code, numbers(got.Changes))
+	}
+	if got.Author == nil || *got.Author != "Bob" {
+		t.Fatalf("echo = %v, want the viewer login", got.Author)
+	}
+}
+
+func TestAuthorMeWithoutViewerProviderIs501(t *testing.T) {
+	fake := forgetest.New()
+	fake.SetChanges(repo, []forge.Change{authored(1, "a", "alice")})
+	c := cache.New(map[string]forge.Provider{"github/github.com": struct{ forge.Provider }{fake}}, cache.DefaultOptions())
+	h := server.New(c, "v")
+
+	for query, want := range map[string]int{"author=@me": http.StatusNotImplemented, "author=alice": http.StatusOK} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/changes?repo=github.com/o/r&"+query, nil))
+		if rec.Code != want {
+			t.Errorf("%s = %d, want %d", query, rec.Code, want)
+		}
+	}
+}
+
+func TestStateAndLimit(t *testing.T) {
+	h := setup(t)
+	merged, closed := change(5, "a"), change(6, "a")
+	merged.State, closed.State = forge.StateMerged, forge.StateClosed
+	h.fake.SetChanges(repo, []forge.Change{
+		authored(1, "a", "x"), authored(2, "a", "y"), authored(3, "a", "x"), authored(4, "b", "x"), merged, closed,
+	})
+
+	for _, tc := range []struct {
+		query string
+		code  int
+		want  []int
+	}{
+		{"head=a&state=merged", 200, []int{5}},
+		{"head=a&state=closed", 200, []int{6}},
+		{"head=a&state=open", 200, []int{3, 2, 1}},
+		{"head=a&state=all", 200, []int{6, 5, 3, 2, 1}},
+		{"head=a&state=all&limit=2", 200, []int{6, 5}},
+		{"head=a&state=all&limit=100", 200, []int{6, 5, 3, 2, 1}},
+		{"state=open", 200, []int{4, 3, 2, 1}},
+		{"limit=2", 200, []int{4, 3}},
+		{"state=open&limit=1", 200, []int{4}},
+		{"author=x&limit=2", 200, []int{4, 3}},
+		{"author=x&head=a&state=all&limit=1", 200, []int{3}},
+		{"state=closed", 400, nil},
+		{"state=merged", 400, nil},
+		{"state=all", 400, nil},
+		{"state=bogus&head=a", 400, nil},
+		{"head=a&state=bogus", 400, nil},
+		{"limit=0", 400, nil},
+		{"limit=101", 400, nil},
+		{"limit=-1", 400, nil},
+		{"limit=x", 400, nil},
+	} {
+		code, got := getList(t, h.sock, tc.query)
+		if code != tc.code {
+			t.Errorf("%s = %d, want %d", tc.query, code, tc.code)
+			continue
+		}
+		if code == 200 && !slices.Equal(numbers(got.Changes), tc.want) {
+			t.Errorf("%s = %v, want %v", tc.query, numbers(got.Changes), tc.want)
+		}
+	}
+	if _, got := getList(t, h.sock, "head=a"); len(got.Changes) != 5 {
+		t.Errorf("head without state = %v, want all five states", numbers(got.Changes))
+	}
+}
+
+func TestIncludeConversationOnList(t *testing.T) {
+	h := setup(t)
+	h.fake.SetChanges(repo, []forge.Change{authored(1, "a", "x"), authored(2, "a", "y"), authored(3, "a", "x")})
+	h.fake.SetConversation(forge.ChangeRef{Repo: repo, Number: 3}, forge.Conversation{
+		ReviewThreads: []forge.ReviewThread{{ID: "t3"}},
+	})
+
+	code, got := getList(t, h.sock, "author=x&include=conversation")
+	if code != http.StatusOK || !slices.Equal(numbers(got.Changes), []int{3, 1}) {
+		t.Fatalf("list = %d %v", code, numbers(got.Changes))
+	}
+	for _, c := range got.Changes {
+		if c.Conversation == nil {
+			t.Fatalf("change %d has no conversation", c.Number)
+		}
+	}
+	if got.Changes[0].Conversation == nil {
+		t.Fatal("change 3 has no conversation")
+	}
+	if th := got.Changes[0].Conversation.ReviewThreads; len(th) != 1 || th[0].ID != "t3" {
+		t.Fatalf("change 3 threads = %+v", th)
+	}
+	if n := h.fake.Calls("Conversations"); n != 1 {
+		t.Fatalf("Conversations calls = %d, want 1 for the whole set", n)
+	}
+	if n := h.fake.Calls("GetMany"); n != 0 {
+		t.Fatalf("GetMany calls = %d, want 0: the list read already holds the changes", n)
+	}
+
+	// Within max-age neither the list nor the conversations are fetched again.
+	if code, _ = getList(t, h.sock, "author=x&include=conversation"); code != http.StatusOK {
+		t.Fatalf("second list = %d", code)
+	}
+	if lc, cc, gm := h.fake.Calls("ListOpen"), h.fake.Calls("Conversations"), h.fake.Calls("GetMany"); lc != 1 || cc != 1 || gm != 0 {
+		t.Fatalf("calls ListOpen=%d Conversations=%d GetMany=%d, want 1 1 0", lc, cc, gm)
+	}
+
+	_, plain := getList(t, h.sock, "")
+	for _, c := range plain.Changes {
+		if c.Conversation != nil {
+			t.Fatalf("change %d carries a conversation without include", c.Number)
+		}
+	}
+}
+
+func TestIncludeConversationLimitsAfterFilters(t *testing.T) {
+	h := setup(t)
+	var cs []forge.Change
+	for n := 1; n <= 51; n++ {
+		cs = append(cs, authored(n, "a", "x"))
+	}
+	h.fake.SetChanges(repo, cs)
+
+	if code, _ := getList(t, h.sock, "include=conversation"); code != http.StatusBadRequest {
+		t.Errorf("51 changes = %d, want 400", code)
+	}
+	code, body := rawGetBody(t, h.sock, "/v1/changes?repo=github.com/o/r&include=conversation")
+	if code != http.StatusBadRequest || !bytes.Contains(body, []byte("too many changes for include=conversation")) {
+		t.Errorf("body = %s", body)
+	}
+	if code, got := getList(t, h.sock, "include=conversation&limit=50"); code != http.StatusOK || len(got.Changes) != 50 {
+		t.Errorf("limit=50 = %d with %d changes, want 200 with 50", code, len(got.Changes))
+	}
+	if code, _ := getList(t, h.sock, "include=conversation&author=nobody"); code != http.StatusOK {
+		t.Errorf("filtered to none = %d, want 200", code)
+	}
+}
+
+func TestIncludeValidation(t *testing.T) {
+	h := setup(t)
+	h.fake.SetChanges(repo, []forge.Change{change(1, "a")})
+	h.fake.SetSearch("is:open", []forge.Change{change(1, "a")})
+	for path, want := range map[string]int{
+		"/v1/changes?repo=github.com/o/r&include=conversation":              200,
+		"/v1/changes?repo=github.com/o/r&include=conversation,conversation": 200,
+		"/v1/changes?repo=github.com/o/r&include=bogus":                     400,
+		"/v1/changes?repo=github.com/o/r&include=conversation,bogus":        400,
+		"/v1/change?repo=github.com/o/r&number=1&include=conversation":      200,
+		"/v1/change?repo=github.com/o/r&number=1&include=bogus":             400,
+		"/v1/search?forge=github&q=is:open&include=conversation":            400,
+		"/v1/search?forge=github&q=is:open&include=bogus":                   400,
+		"/v1/search?forge=github&q=is:open":                                 200,
+	} {
+		if got := rawGet(t, h.sock, path); got != want {
+			t.Errorf("GET %s = %d, want %d", path, got, want)
+		}
+	}
+}
+
+func TestIncludeConversationOnChange(t *testing.T) {
+	h := setup(t)
+	h.fake.SetChanges(repo, []forge.Change{change(1, "a")})
+	h.fake.SetConversation(forge.ChangeRef{Repo: repo, Number: 1}, forge.Conversation{
+		Comments: []forge.Comment{{ID: "c1", Body: "hi"}},
+	})
+
+	code, body := rawGetBody(t, h.sock, "/v1/change?repo=github.com/o/r&number=1&include=conversation")
+	var got listResponse
+	if err := json.Unmarshal(body, &got); err != nil || code != http.StatusOK || len(got.Changes) != 1 {
+		t.Fatalf("change = %d %s %v", code, body, err)
+	}
+	if conv := got.Changes[0].Conversation; conv == nil || len(conv.Comments) != 1 || conv.Comments[0].Body != "hi" {
+		t.Fatalf("conversation = %+v", conv)
+	}
+	if n := h.fake.Calls("GetMany"); n != 1 {
+		t.Fatalf("GetMany calls = %d, want 1 (read once, conversation reuses it)", n)
+	}
+
+	if code, _ := rawGetBody(t, h.sock, "/v1/change?repo=github.com/o/r&number=2&include=conversation"); code != http.StatusNotFound {
+		t.Fatalf("absent change = %d, want 404", code)
+	}
+}
+
+func TestIncludeConversationUnsupportedProviderIs501(t *testing.T) {
+	fake := forgetest.New()
+	fake.SetChanges(repo, []forge.Change{change(1, "a")})
+	c := cache.New(map[string]forge.Provider{"github/github.com": struct{ forge.Provider }{fake}}, cache.DefaultOptions())
+	rec := httptest.NewRecorder()
+	server.New(c, "v").ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/changes?repo=github.com/o/r&include=conversation", nil))
+	if rec.Code != http.StatusNotImplemented {
+		t.Fatalf("status = %d, want 501", rec.Code)
 	}
 }
