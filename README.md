@@ -103,7 +103,8 @@ Caveats and controls:
 - The conversation of a change is fetched only when a read asks for it, one
   provider call for all changes missing a fresh one, and cached per change. It is
   refetched when the change's `updatedAt` or head differs from when it was
-  fetched, on `invalidate`, or when it is older than the read's max-age
+  fetched, on `invalidate` of the change, of its repo, or of a by-branch list the
+  daemon already holds the change in, or when it is older than the read's max-age
   (`max_age=0` always refetches). It is not polled.
 - `serve` flags set the lease and the hot and warm intervals; other durations are
   fixed defaults.
