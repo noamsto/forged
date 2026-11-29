@@ -5,7 +5,6 @@ package ghcompat
 import (
 	"encoding/json"
 	"io"
-	"slices"
 	"strings"
 	"time"
 
@@ -64,17 +63,7 @@ func Shape(c forge.Change, fields []string) map[string]any {
 // SelectList filters by state ("all" keeps everything), orders by number
 // descending and truncates to limit.
 func SelectList(cs []forge.Change, state string, limit int) []forge.Change {
-	out := make([]forge.Change, 0, len(cs))
-	for _, c := range cs {
-		if state == "all" || string(c.State) == state {
-			out = append(out, c)
-		}
-	}
-	slices.SortFunc(out, func(a, b forge.Change) int { return b.Number - a.Number })
-	if limit < len(out) {
-		out = out[:limit]
-	}
-	return out
+	return forge.SelectChanges(cs, state, limit)
 }
 
 // Encode writes v as gh does: compact with sorted keys, HTML unescaped; a TTY

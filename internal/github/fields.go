@@ -9,12 +9,13 @@ import (
 	"github.com/noamsto/forged/forge"
 )
 
-const changeFields = `id number url title author{__typename login ...on User{id name}} state isDraft headRefName headRefOid baseRefName mergeable mergeStateStatus reviewDecision updatedAt mergedAt closedAt isCrossRepository body additions deletions changedFiles ` +
+const changeFields = `id number url title author{__typename login ...on User{id name}} state isDraft headRefName headRefOid baseRefName mergeable mergeStateStatus reviewDecision createdAt updatedAt mergedAt closedAt isCrossRepository body additions deletions changedFiles baseRefOid mergeCommit{oid} ` +
 	`labels(first:50){nodes{name color}} assignees(first:20){nodes{__typename login ...on User{id name}}} ` +
-	`latestReviews(first:20){nodes{author{__typename login ...on User{id name}} state submittedAt}} ` +
+	`latestReviews(first:20){pageInfo{hasNextPage} nodes{id author{__typename login ...on User{id name}} authorAssociation body state submittedAt commit{oid}}} ` +
+	`closingIssuesReferences(first:50){pageInfo{hasNextPage} nodes{id number url title state repository{id name owner{id login}}}} ` +
 	`autoMergeRequest{authorEmail commitBody commitHeadline mergeMethod enabledAt enabledBy{login ...on User{id name}}} ` +
 	`commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){pageInfo{hasNextPage} nodes{__typename ` +
-	`...on CheckRun{name status conclusion startedAt completedAt detailsUrl checkSuite{workflowRun{workflow{name}}}} ` +
+	`...on CheckRun{databaseId name status conclusion startedAt completedAt detailsUrl checkSuite{workflowRun{databaseId url workflow{name}}}} ` +
 	`...on StatusContext{context state targetUrl createdAt}}}}}}}`
 
 type wireActor struct {
@@ -26,6 +27,7 @@ type wireActor struct {
 
 type wireContext struct {
 	Typename    string     `json:"__typename"`
+	DatabaseID  int64      `json:"databaseId"`
 	Name        string     `json:"name"`
 	Status      string     `json:"status"`
 	Conclusion  string     `json:"conclusion"`
@@ -34,7 +36,9 @@ type wireContext struct {
 	DetailsURL  string     `json:"detailsUrl"`
 	CheckSuite  struct {
 		WorkflowRun *struct {
-			Workflow struct {
+			DatabaseID int64  `json:"databaseId"`
+			URL        string `json:"url"`
+			Workflow   struct {
 				Name string `json:"name"`
 			} `json:"workflow"`
 		} `json:"workflowRun"`
@@ -43,6 +47,10 @@ type wireContext struct {
 	State     string     `json:"state"`
 	TargetURL string     `json:"targetUrl"`
 	CreatedAt *time.Time `json:"createdAt"`
+}
+
+type pageInfo struct {
+	HasNextPage bool `json:"hasNextPage"`
 }
 
 type wirePR struct {
@@ -59,6 +67,7 @@ type wirePR struct {
 	Mergeable         string     `json:"mergeable"`
 	MergeStateStatus  string     `json:"mergeStateStatus"`
 	ReviewDecision    string     `json:"reviewDecision"`
+	CreatedAt         time.Time  `json:"createdAt"`
 	UpdatedAt         time.Time  `json:"updatedAt"`
 	MergedAt          *time.Time `json:"mergedAt"`
 	ClosedAt          *time.Time `json:"closedAt"`
@@ -67,7 +76,11 @@ type wirePR struct {
 	Additions         int        `json:"additions"`
 	Deletions         int        `json:"deletions"`
 	ChangedFiles      int        `json:"changedFiles"`
-	Labels            struct {
+	BaseRefOid        string     `json:"baseRefOid"`
+	MergeCommit       *struct {
+		Oid string `json:"oid"`
+	} `json:"mergeCommit"`
+	Labels struct {
 		Nodes []struct {
 			Name  string `json:"name"`
 			Color string `json:"color"`
@@ -77,12 +90,37 @@ type wirePR struct {
 		Nodes []*wireActor `json:"nodes"`
 	} `json:"assignees"`
 	LatestReviews struct {
-		Nodes []struct {
-			Author      *wireActor `json:"author"`
-			State       string     `json:"state"`
-			SubmittedAt time.Time  `json:"submittedAt"`
+		PageInfo pageInfo `json:"pageInfo"`
+		Nodes    []struct {
+			ID                string     `json:"id"`
+			Author            *wireActor `json:"author"`
+			AuthorAssociation string     `json:"authorAssociation"`
+			Body              string     `json:"body"`
+			State             string     `json:"state"`
+			SubmittedAt       time.Time  `json:"submittedAt"`
+			Commit            *struct {
+				Oid string `json:"oid"`
+			} `json:"commit"`
 		} `json:"nodes"`
 	} `json:"latestReviews"`
+	ClosingIssuesReferences struct {
+		PageInfo pageInfo `json:"pageInfo"`
+		Nodes    []struct {
+			ID         string `json:"id"`
+			Number     int    `json:"number"`
+			URL        string `json:"url"`
+			Title      string `json:"title"`
+			State      string `json:"state"`
+			Repository struct {
+				ID    string `json:"id"`
+				Name  string `json:"name"`
+				Owner struct {
+					ID    string `json:"id"`
+					Login string `json:"login"`
+				} `json:"owner"`
+			} `json:"repository"`
+		} `json:"nodes"`
+	} `json:"closingIssuesReferences"`
 	AutoMergeRequest *struct {
 		AuthorEmail    *string    `json:"authorEmail"`
 		CommitBody     *string    `json:"commitBody"`
@@ -97,10 +135,8 @@ type wirePR struct {
 				StatusCheckRollup *struct {
 					State    string `json:"state"`
 					Contexts struct {
-						PageInfo struct {
-							HasNextPage bool `json:"hasNextPage"`
-						} `json:"pageInfo"`
-						Nodes []wireContext `json:"nodes"`
+						PageInfo pageInfo      `json:"pageInfo"`
+						Nodes    []wireContext `json:"nodes"`
 					} `json:"contexts"`
 				} `json:"statusCheckRollup"`
 			} `json:"commit"`
@@ -121,6 +157,7 @@ func mapChange(repo forge.RepoRef, w wirePR) forge.Change {
 		Mergeable:      mapMergeable(w.Mergeable),
 		MergeState:     strings.ToLower(w.MergeStateStatus),
 		ReviewDecision: mapReview(w.ReviewDecision),
+		CreatedAt:      w.CreatedAt,
 		UpdatedAt:      w.UpdatedAt,
 		MergedAt:       timeOrZero(w.MergedAt),
 		ClosedAt:       timeOrZero(w.ClosedAt),
@@ -132,7 +169,10 @@ func mapChange(repo forge.RepoRef, w wirePR) forge.Change {
 		IsCrossRepository: w.IsCrossRepository,
 		Checks:            forge.Checks{Rollup: forge.RollupNone},
 	}
-	c.Head.Ref, c.Head.SHA, c.Base.Ref = w.HeadRefName, w.HeadRefOid, w.BaseRefName
+	c.Head.Ref, c.Head.SHA, c.Base.Ref, c.Base.SHA = w.HeadRefName, w.HeadRefOid, w.BaseRefName, w.BaseRefOid
+	if w.MergeCommit != nil {
+		c.MergeCommit = w.MergeCommit.Oid
+	}
 	for _, l := range w.Labels.Nodes {
 		c.Labels = append(c.Labels, forge.Label{Name: l.Name, Color: l.Color})
 	}
@@ -142,8 +182,33 @@ func mapChange(repo forge.RepoRef, w wirePR) forge.Change {
 		}
 	}
 	for _, r := range w.LatestReviews.Nodes {
-		c.Reviews = append(c.Reviews, forge.Review{Author: mapActor(r.Author), State: strings.ToLower(r.State), SubmittedAt: r.SubmittedAt})
+		rv := forge.Review{
+			ID:                r.ID,
+			Author:            mapActor(r.Author),
+			State:             strings.ToLower(r.State),
+			Body:              r.Body,
+			SubmittedAt:       r.SubmittedAt,
+			AuthorAssociation: r.AuthorAssociation,
+		}
+		if r.Commit != nil {
+			rv.CommitOID = r.Commit.Oid
+		}
+		c.Reviews = append(c.Reviews, rv)
 	}
+	c.ReviewsTruncated = w.LatestReviews.PageInfo.HasNextPage
+	for _, n := range w.ClosingIssuesReferences.Nodes {
+		c.ClosingIssues = append(c.ClosingIssues, forge.IssueRef{
+			ID:      n.ID,
+			Number:  n.Number,
+			URL:     n.URL,
+			Title:   n.Title,
+			State:   forge.State(strings.ToLower(n.State)),
+			Repo:    forge.RepoRef{Forge: repo.Forge, Host: repo.Host, Owner: n.Repository.Owner.Login, Name: n.Repository.Name},
+			RepoID:  n.Repository.ID,
+			OwnerID: n.Repository.Owner.ID,
+		})
+	}
+	c.ClosingIssuesTruncated = w.ClosingIssuesReferences.PageInfo.HasNextPage
 	if am := w.AutoMergeRequest; am != nil {
 		c.AutoMerge = &forge.AutoMerge{
 			Method:         strings.ToLower(am.MergeMethod),
@@ -223,9 +288,12 @@ func mapRun(n wireContext) forge.CheckRun {
 		Conclusion:  strings.ToLower(n.Conclusion),
 		StartedAt:   timeOrZero(n.StartedAt),
 		CompletedAt: timeOrZero(n.CompletedAt),
+		ID:          n.DatabaseID,
 	}
+	run.RunID, run.JobID = forge.ParseJobURL(n.DetailsURL)
 	if wr := n.CheckSuite.WorkflowRun; wr != nil {
 		run.Workflow = wr.Workflow.Name
+		run.RunID, run.RunURL = wr.DatabaseID, wr.URL
 	}
 	return run
 }

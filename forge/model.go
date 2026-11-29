@@ -5,6 +5,8 @@ package forge
 
 import (
 	"fmt"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -103,22 +105,32 @@ type Change struct {
 	} `json:"head"`
 	Base struct {
 		Ref string `json:"ref"`
+		SHA string `json:"sha,omitempty"`
 	} `json:"base"`
-	Mergeable      Mergeable      `json:"mergeable"`
-	MergeState     string         `json:"mergeState"`
-	ReviewDecision ReviewDecision `json:"reviewDecision"`
-	Checks         Checks         `json:"checks"`
-	Reviews        []Review       `json:"reviews,omitempty"`
-	AutoMerge      *AutoMerge     `json:"autoMerge,omitempty"`
-	UpdatedAt      time.Time      `json:"updatedAt"`
-	MergedAt       time.Time      `json:"mergedAt,omitzero"`
-	ClosedAt       time.Time      `json:"closedAt,omitzero"`
+	Mergeable        Mergeable      `json:"mergeable"`
+	MergeState       string         `json:"mergeState"`
+	ReviewDecision   ReviewDecision `json:"reviewDecision"`
+	Checks           Checks         `json:"checks"`
+	Reviews          []Review       `json:"reviews,omitempty"`
+	AutoMerge        *AutoMerge     `json:"autoMerge,omitempty"`
+	ReviewsTruncated bool           `json:"reviewsTruncated,omitempty"`
+	CreatedAt        time.Time      `json:"createdAt,omitzero"`
+	UpdatedAt        time.Time      `json:"updatedAt"`
+	MergedAt         time.Time      `json:"mergedAt,omitzero"`
+	ClosedAt         time.Time      `json:"closedAt,omitzero"`
 
 	IsCrossRepository bool   `json:"isCrossRepository,omitempty"`
 	Body              string `json:"body,omitempty"`
 	Additions         int    `json:"additions,omitempty"`
 	Deletions         int    `json:"deletions,omitempty"`
 	ChangedFiles      int    `json:"changedFiles,omitempty"`
+
+	// MergeCommit is the merge commit oid; empty until merged.
+	MergeCommit            string     `json:"mergeCommit,omitempty"`
+	ClosingIssues          []IssueRef `json:"closingIssues,omitempty"`
+	ClosingIssuesTruncated bool       `json:"closingIssuesTruncated,omitempty"`
+	// Conversation is set only on responses that asked for it, never in cached values.
+	Conversation *Conversation `json:"conversation,omitempty"`
 }
 
 func (c Change) IsOpen() bool { return c.State == StateOpen }
@@ -128,9 +140,13 @@ func (c Change) IsTerminal() bool { return c.State == StateMerged || c.State == 
 // Review is one submitted review; State is lowercase
 // (approved|changes_requested|commented|dismissed|pending).
 type Review struct {
-	Author      Actor     `json:"author"`
-	State       string    `json:"state"`
-	SubmittedAt time.Time `json:"submittedAt"`
+	ID                string    `json:"id,omitempty"`
+	Author            Actor     `json:"author"`
+	State             string    `json:"state"`
+	Body              string    `json:"body,omitempty"`
+	SubmittedAt       time.Time `json:"submittedAt"`
+	AuthorAssociation string    `json:"authorAssociation,omitempty"`
+	CommitOID         string    `json:"commitOid,omitempty"`
 }
 
 type Checks struct {
@@ -148,6 +164,83 @@ type CheckRun struct {
 	Conclusion  string    `json:"conclusion"`
 	StartedAt   time.Time `json:"startedAt"`
 	CompletedAt time.Time `json:"completedAt"`
+
+	// The ids are zero when the forge does not report them (status contexts,
+	// runs outside GitHub Actions).
+	ID     int64  `json:"id,omitempty"`
+	RunID  int64  `json:"runId,omitempty"`
+	RunURL string `json:"runUrl,omitempty"`
+	JobID  int64  `json:"jobId,omitempty"`
+}
+
+// ParseJobURL extracts the workflow run and job ids from a GitHub Actions job
+// URL (https://host/owner/name/actions/runs/R/job/J); both are zero for any
+// other URL.
+func ParseJobURL(raw string) (runID, jobID int64) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return 0, 0
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	if len(parts) != 7 || parts[2] != "actions" || parts[3] != "runs" || parts[5] != "job" {
+		return 0, 0
+	}
+	runID, err = strconv.ParseInt(parts[4], 10, 64)
+	if err != nil {
+		return 0, 0
+	}
+	jobID, err = strconv.ParseInt(parts[6], 10, 64)
+	if err != nil {
+		return 0, 0
+	}
+	return runID, jobID
+}
+
+// IssueRef is an issue a change closes. The repo and owner node ids are kept
+// so consumers can reproduce gh's nested repository object.
+type IssueRef struct {
+	ID      string  `json:"id"`
+	Number  int     `json:"number"`
+	URL     string  `json:"url"`
+	Title   string  `json:"title"`
+	State   State   `json:"state"`
+	Repo    RepoRef `json:"repo"`
+	RepoID  string  `json:"repoId,omitempty"`
+	OwnerID string  `json:"ownerId,omitempty"`
+}
+
+// Conversation is the discussion on a change: review threads, issue comments
+// and every review (not only each reviewer's latest). A Truncated flag means
+// the forge had more than the provider fetched.
+type Conversation struct {
+	ReviewThreads     []ReviewThread `json:"reviewThreads"`
+	Comments          []Comment      `json:"comments"`
+	Reviews           []Review       `json:"reviews"`
+	ThreadsTruncated  bool           `json:"threadsTruncated,omitempty"`
+	CommentsTruncated bool           `json:"commentsTruncated,omitempty"`
+	ReviewsTruncated  bool           `json:"reviewsTruncated,omitempty"`
+}
+
+type ReviewThread struct {
+	ID                string    `json:"id"`
+	Resolved          bool      `json:"resolved"`
+	Outdated          bool      `json:"outdated"`
+	ResolvedBy        *Actor    `json:"resolvedBy,omitempty"`
+	Path              string    `json:"path"`
+	Line              int       `json:"line,omitempty"`
+	StartLine         int       `json:"startLine,omitempty"`
+	Comments          []Comment `json:"comments"`
+	CommentsTruncated bool      `json:"commentsTruncated,omitempty"`
+}
+
+type Comment struct {
+	ID                string    `json:"id"`
+	Author            Actor     `json:"author"`
+	Body              string    `json:"body"`
+	URL               string    `json:"url"`
+	CreatedAt         time.Time `json:"createdAt"`
+	UpdatedAt         time.Time `json:"updatedAt"`
+	AuthorAssociation string    `json:"authorAssociation,omitempty"`
 }
 
 type AutoMerge struct {
