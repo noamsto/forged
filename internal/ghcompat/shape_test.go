@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/noamsto/forged/forge"
+	"github.com/noamsto/forged/internal/jsondiff"
 )
 
 var update = flag.Bool("update", false, "rewrite golden files from current output")
@@ -244,42 +245,10 @@ func normalize(t *testing.T, v any) any {
 	return out
 }
 
-// compareJSON checks key sets and value types recursively, and exact values for scalars.
 func compareJSON(t *testing.T, path string, got, want any) {
 	t.Helper()
-	switch w := want.(type) {
-	case map[string]any:
-		g, ok := got.(map[string]any)
-		if !ok {
-			t.Errorf("%s: got %T, want object", path, got)
-			return
-		}
-		for k := range w {
-			if _, ok := g[k]; !ok {
-				t.Errorf("%s: missing key %q", path, k)
-			}
-		}
-		for k, gv := range g {
-			wv, ok := w[k]
-			if !ok {
-				t.Errorf("%s: unexpected key %q", path, k)
-				continue
-			}
-			compareJSON(t, path+"."+k, gv, wv)
-		}
-	case []any:
-		g, ok := got.([]any)
-		if !ok || len(g) != len(w) {
-			t.Errorf("%s: got %v, want array of %d", path, got, len(w))
-			return
-		}
-		for i := range w {
-			compareJSON(t, path+"[]", g[i], w[i])
-		}
-	default:
-		if !reflect.DeepEqual(got, want) {
-			t.Errorf("%s: got %#v, want %#v", path, got, want)
-		}
+	for _, m := range jsondiff.Diff(path, got, want) {
+		t.Errorf("%s: %s", m.Path, m.Msg)
 	}
 }
 

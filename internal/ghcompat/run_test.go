@@ -2,6 +2,7 @@ package ghcompat
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
@@ -151,7 +152,7 @@ func TestRunDaemonDownFallsBack(t *testing.T) {
 func TestRunUnsupportedFieldFallsBack(t *testing.T) {
 	e := newRunEnv(t)
 	e.serve(t)
-	args := []string{"pr", "view", "213", "-R", "noamsto/prdash", "--json", "comments"}
+	args := []string{"pr", "view", "213", "-R", "noamsto/prdash", "--json", "commits"}
 	code, stdout, _ := e.run(t, args...)
 	e.wantFallback(t, code, stdout, args)
 }
@@ -261,4 +262,186 @@ func TestRunJQRuntimeErrorWritesNothingBeforeFallback(t *testing.T) {
 	args := []string{"pr", "view", "213", "--json", "number", "--jq", `.number, error("x")`}
 	code, stdout, _ := e.run(t, args...)
 	e.wantFallback(t, code, stdout, args)
+}
+
+// oldDaemonChange is how a change cached before createdAt and closingIssues
+// existed looks on the wire: neither key is present.
+func oldDaemonChange() forge.Change { return refUser() }
+
+func TestRunStaleDaemonGhFieldFallsBack(t *testing.T) {
+	for _, field := range []string{"closingIssuesReferences", "createdAt", "latestReviews", "baseRefOid", "mergeCommit"} {
+		t.Run(field, func(t *testing.T) {
+			e := newRunEnv(t)
+			c := oldDaemonChange()
+			e.serve(t).SetChanges(c.Repo, []forge.Change{c})
+			args := []string{"pr", "view", "213", "-R", "noamsto/prdash", "--json", field}
+			code, stdout, _ := e.run(t, args...)
+			e.wantFallback(t, code, stdout, args)
+		})
+	}
+}
+
+func TestRunStaleDaemonServesOldFields(t *testing.T) {
+	e := newRunEnv(t)
+	c := oldDaemonChange()
+	e.serve(t).SetChanges(c.Repo, []forge.Change{c})
+	code, stdout, stderr := e.run(t, "pr", "view", "213", "-R", "noamsto/prdash", "--json", "number,statusCheckRollup")
+	if code != 0 {
+		t.Fatalf("exit = %d, stderr: %s", code, stderr)
+	}
+	if !strings.HasPrefix(stdout, `{"number":213,"statusCheckRollup":[`) {
+		t.Errorf("stdout = %s", stdout)
+	}
+}
+
+func TestRunForgedOnlyFieldNeedsFreshData(t *testing.T) {
+	for _, field := range []string{"checkRuns", "reviewThreads"} {
+		t.Run(field, func(t *testing.T) {
+			e := newRunEnv(t)
+			c := oldDaemonChange()
+			e.serve(t).SetChanges(c.Repo, []forge.Change{c})
+			code, stdout, stderr := e.run(t, "pr", "view", "213", "-R", "noamsto/prdash", "--json", field)
+			if code == 0 {
+				t.Error("exit = 0, want non-zero")
+			}
+			if stdout != "" {
+				t.Errorf("stdout = %q, want empty", stdout)
+			}
+			if !strings.Contains(stderr, "forged: ") || !strings.Contains(stderr, field+" is a forged extension") {
+				t.Errorf("stderr = %q, want a forged error naming %s", stderr, field)
+			}
+		})
+	}
+}
+
+func TestRunForgedOnlyFieldDaemonDownExplains(t *testing.T) {
+	e := newRunEnv(t)
+	code, _, stderr := e.run(t, "pr", "view", "213", "-R", "noamsto/prdash", "--json", "checkRuns")
+	if code == 0 {
+		t.Error("exit = 0, want non-zero")
+	}
+	if !strings.Contains(stderr, "checkRuns is a forged extension") {
+		t.Errorf("stderr = %q", stderr)
+	}
+}
+
+func TestRunForgedOnlyFieldNoFallbackPrintsOnce(t *testing.T) {
+	e := newRunEnv(t)
+	e.extra = []string{"FORGED_NO_FALLBACK=1"}
+	code, _, stderr := e.run(t, "pr", "view", "213", "-R", "noamsto/prdash", "--json", "checkRuns")
+	if code != 1 || strings.Count(stderr, "forged:") != 1 {
+		t.Errorf("exit = %d, stderr = %q", code, stderr)
+	}
+}
+
+func TestRunServesReviewThreadsRollupAndClosingIssues(t *testing.T) {
+	e := newRunEnv(t)
+	c := threadedChange()
+	fake := e.serve(t)
+	fake.SetChanges(c.Repo, []forge.Change{c})
+	fake.SetConversation(forge.ChangeRef{Repo: c.Repo, Number: c.Number}, *c.Conversation)
+
+	code, stdout, stderr := e.run(t, "pr", "view", "213", "-R", "noamsto/prdash", "--json", "reviewThreads,statusCheckRollup,closingIssuesReferences")
+	if code != 0 {
+		t.Fatalf("exit = %d, stderr: %s", code, stderr)
+	}
+	var got map[string]any
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+		t.Fatal(err)
+	}
+	const want = `{
+	  "closingIssuesReferences": [{"id": "I_1", "number": 212, "url": "https://github.com/noamsto/prdash/issues/212",
+	    "repository": {"id": "R_1", "name": "prdash", "owner": {"id": "U_1", "login": "noamsto"}}}],
+	  "reviewThreads": [
+	    {"id": "PRRT_1", "isResolved": true, "isOutdated": true, "path": "main.go", "line": null, "startLine": null,
+	     "resolvedBy": {"login": "ada"}, "commentsTruncated": false,
+	     "comments": [{"id": "PRRC_1", "author": {"login": "copilot-pull-request-reviewer"}, "authorAssociation": "CONTRIBUTOR",
+	       "body": "nit", "createdAt": "2026-11-21T10:00:00Z", "url": "https://github.com/noamsto/prdash/pull/213#discussion_r1"}]},
+	    {"id": "PRRT_2", "isResolved": false, "isOutdated": false, "path": "a/b.go", "line": 12, "startLine": 10,
+	     "resolvedBy": null, "commentsTruncated": true, "comments": []}],
+	  "statusCheckRollup": [
+	    {"__typename": "CheckRun", "name": "gate", "workflowName": "CI", "status": "COMPLETED", "conclusion": "SUCCESS",
+	     "startedAt": "2026-11-23T14:44:49Z", "completedAt": "2026-11-23T14:47:27Z",
+	     "detailsUrl": "https://github.com/noamsto/prdash/actions/runs/45197482936/job/137771730030"},
+	    {"__typename": "StatusContext", "context": "ci/legacy", "state": "FAILURE", "targetUrl": "https://ci.example/1", "startedAt": "0001-01-01T00:00:00Z"},
+	    {"__typename": "CheckRun", "name": "lint", "workflowName": "Lint", "status": "IN_PROGRESS", "conclusion": "",
+	     "startedAt": "0001-01-01T00:00:00Z", "completedAt": "0001-01-01T00:00:00Z",
+	     "detailsUrl": "https://github.com/noamsto/prdash/actions/runs/45197482937/job/137771730031"}]
+	}`
+	var wantV any
+	if err := json.Unmarshal([]byte(want), &wantV); err != nil {
+		t.Fatal(err)
+	}
+	compareJSON(t, "$", got, wantV)
+	if _, called := e.stubArgv(t); called {
+		t.Error("stub gh was called")
+	}
+}
+
+func TestRunServesCommentsAndReviews(t *testing.T) {
+	e := newRunEnv(t)
+	c := threadedChange()
+	fake := e.serve(t)
+	fake.SetChanges(c.Repo, []forge.Change{c})
+	fake.SetConversation(forge.ChangeRef{Repo: c.Repo, Number: c.Number}, *c.Conversation)
+
+	code, stdout, stderr := e.run(t, "pr", "view", "213", "-R", "noamsto/prdash", "--json", "comments,reviews", "-q", `.comments[0].body + " " + .reviews[0].state`)
+	if code != 0 {
+		t.Fatalf("exit = %d, stderr: %s", code, stderr)
+	}
+	if stdout != "merged COMMENTED\n" {
+		t.Errorf("stdout = %q", stdout)
+	}
+}
+
+func TestRunListAuthor(t *testing.T) {
+	repo := refUser().Repo
+	mk := func(n int, login string) forge.Change {
+		c := threadedChange()
+		c.Number, c.State = n, forge.StateOpen
+		c.Author = forge.Actor{Login: login}
+		c.Conversation = nil
+		return c
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"login", []string{"-A", "ALICE"}, "5 3\n"},
+		{"me", []string{"--author", "@me"}, "4\n"},
+		{"limit", []string{"--author=alice", "-L", "1"}, "5\n"},
+		{"limit above daemon cap", []string{"--author=alice", "-L", "200"}, "5 3\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newRunEnv(t)
+			fake := e.serve(t)
+			fake.SetViewer("bob")
+			fake.SetChanges(repo, []forge.Change{mk(3, "alice"), mk(4, "bob"), mk(5, "alice")})
+			args := append([]string{"pr", "list", "-R", "noamsto/prdash", "--json", "number", "-q", `[.[].number] | join(" ")`}, tc.args...)
+			code, stdout, stderr := e.run(t, args...)
+			if code != 0 {
+				t.Fatalf("exit = %d, stderr: %s", code, stderr)
+			}
+			if stdout != tc.want {
+				t.Errorf("stdout = %q, want %q", stdout, tc.want)
+			}
+		})
+	}
+}
+
+func TestRunListConversationFields(t *testing.T) {
+	e := newRunEnv(t)
+	c := threadedChange()
+	fake := e.serve(t)
+	fake.SetChanges(c.Repo, []forge.Change{c})
+	fake.SetConversation(forge.ChangeRef{Repo: c.Repo, Number: c.Number}, *c.Conversation)
+
+	code, stdout, stderr := e.run(t, "pr", "list", "-R", "noamsto/prdash", "-s", "all", "-H", c.Head.Ref, "--json", "number,comments", "-q", ".[0].comments[0].id")
+	if code != 0 {
+		t.Fatalf("exit = %d, stderr: %s", code, stderr)
+	}
+	if stdout != "IC_1\n" {
+		t.Errorf("stdout = %q", stdout)
+	}
 }

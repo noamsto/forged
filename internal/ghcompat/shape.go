@@ -47,7 +47,37 @@ var fieldShapers = map[string]func(forge.Change) any{
 	"additions":         func(c forge.Change) any { return c.Additions },
 	"deletions":         func(c forge.Change) any { return c.Deletions },
 	"changedFiles":      func(c forge.Change) any { return c.ChangedFiles },
+	"createdAt":         func(c forge.Change) any { return formatTime(c.CreatedAt) },
+	"baseRefOid":        func(c forge.Change) any { return c.Base.SHA },
+	"mergeCommit":       func(c forge.Change) any { return shapeMergeCommit(c.MergeCommit) },
+	"latestReviews":     func(c forge.Change) any { return shapeReviews(c.Reviews) },
+	"reviews":           func(c forge.Change) any { return shapeReviews(conversation(c).Reviews) },
+	"comments":          func(c forge.Change) any { return shapeComments(conversation(c).Comments) },
+	"closingIssuesReferences": func(c forge.Change) any {
+		out := make([]any, 0, len(c.ClosingIssues))
+		for _, i := range c.ClosingIssues {
+			out = append(out, map[string]any{
+				"id":     i.ID,
+				"number": i.Number,
+				"url":    i.URL,
+				"repository": map[string]any{
+					"id":    i.RepoID,
+					"name":  i.Repo.Name,
+					"owner": map[string]any{"id": i.OwnerID, "login": i.Repo.Owner},
+				},
+			})
+		}
+		return out
+	},
+
+	// Forged extensions: gh has no such fields, so these exist only here and
+	// never fall back to gh.
+	"reviewThreads": func(c forge.Change) any { return shapeThreads(conversation(c).ReviewThreads) },
+	"checkRuns":     func(c forge.Change) any { return shapeCheckRuns(c.Checks.Runs) },
 }
+
+// forgedOnlyFields are the fields in fieldShapers that gh cannot answer.
+var forgedOnlyFields = map[string]bool{"reviewThreads": true, "checkRuns": true}
 
 // Shape renders the requested fields of c in gh's --json shape.
 func Shape(c forge.Change, fields []string) map[string]any {
@@ -163,4 +193,110 @@ func shapeAutoMerge(a *forge.AutoMerge) any {
 		"enabledAt":      formatTime(a.EnabledAt),
 		"enabledBy":      shapeActor(a.EnabledBy),
 	}
+}
+
+func conversation(c forge.Change) forge.Conversation {
+	if c.Conversation == nil {
+		return forge.Conversation{}
+	}
+	return *c.Conversation
+}
+
+func shapeMergeCommit(oid string) any {
+	if oid == "" {
+		return nil
+	}
+	return map[string]any{"oid": oid}
+}
+
+// shapeLogin is gh's author object for reviews and comments: the bare login,
+// bots without the "app/" prefix shapeActor adds.
+func shapeLogin(a forge.Actor) map[string]any { return map[string]any{"login": a.Login} }
+
+// shapeReviews emits gh's PullRequestReview keys except includesCreatedEdit
+// and reactionGroups, which the read model does not carry.
+func shapeReviews(rs []forge.Review) []any {
+	out := make([]any, 0, len(rs))
+	for _, r := range rs {
+		out = append(out, map[string]any{
+			"id":                r.ID,
+			"author":            shapeLogin(r.Author),
+			"authorAssociation": r.AuthorAssociation,
+			"body":              r.Body,
+			"commit":            map[string]any{"oid": r.CommitOID},
+			"state":             strings.ToUpper(r.State),
+			"submittedAt":       optTime(r.SubmittedAt),
+		})
+	}
+	return out
+}
+
+// shapeComments emits gh's issue-comment keys except includesCreatedEdit,
+// isMinimized, minimizedReason, reactionGroups and viewerDidAuthor, which the
+// read model does not carry.
+func shapeComments(cs []forge.Comment) []any {
+	out := make([]any, 0, len(cs))
+	for _, c := range cs {
+		out = append(out, map[string]any{
+			"id":                c.ID,
+			"author":            shapeLogin(c.Author),
+			"authorAssociation": c.AuthorAssociation,
+			"body":              c.Body,
+			"createdAt":         formatTime(c.CreatedAt),
+			"url":               c.URL,
+		})
+	}
+	return out
+}
+
+// optLine renders GraphQL's null for a thread line that is unset (outdated
+// threads).
+func optLine(n int) any {
+	if n == 0 {
+		return nil
+	}
+	return n
+}
+
+func shapeThreads(ts []forge.ReviewThread) []any {
+	out := make([]any, 0, len(ts))
+	for _, t := range ts {
+		var resolvedBy any
+		if t.ResolvedBy != nil {
+			resolvedBy = shapeLogin(*t.ResolvedBy)
+		}
+		out = append(out, map[string]any{
+			"id":                t.ID,
+			"isResolved":        t.Resolved,
+			"isOutdated":        t.Outdated,
+			"path":              t.Path,
+			"line":              optLine(t.Line),
+			"startLine":         optLine(t.StartLine),
+			"resolvedBy":        resolvedBy,
+			"comments":          shapeComments(t.Comments),
+			"commentsTruncated": t.CommentsTruncated,
+		})
+	}
+	return out
+}
+
+func shapeCheckRuns(runs []forge.CheckRun) []any {
+	out := make([]any, 0, len(runs))
+	for _, r := range runs {
+		if r.Kind != "check" {
+			continue
+		}
+		out = append(out, map[string]any{
+			"id":             r.ID,
+			"name":           r.Name,
+			"workflowName":   r.Workflow,
+			"status":         strings.ToUpper(r.Status),
+			"conclusion":     strings.ToUpper(r.Conclusion),
+			"detailsUrl":     r.URL,
+			"workflowRunId":  r.RunID,
+			"workflowRunUrl": r.RunURL,
+			"jobId":          r.JobID,
+		})
+	}
+	return out
 }
