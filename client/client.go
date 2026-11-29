@@ -16,12 +16,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/noamsto/forged/forge"
@@ -34,6 +36,9 @@ var (
 	ErrUnavailable = errors.New("forged daemon unavailable")
 	// ErrNotFound means the daemon answered 404 for the requested change.
 	ErrNotFound = errors.New("not found")
+	// ErrStaleDaemon means the daemon answered without honouring a parameter
+	// this client relies on (author, include), so it predates the client.
+	ErrStaleDaemon = errors.New("forged daemon is older than this client")
 )
 
 // APIError is a non-2xx daemon response other than 404.
@@ -48,6 +53,9 @@ func (e *APIError) Error() string { return fmt.Sprintf("forged: %d: %s", e.Statu
 type ReadOptions struct {
 	MaxAge *time.Duration
 	Focus  bool
+	// Conversation attaches review threads, comments and reviews to each change
+	// returned by Change and List; the other reads ignore it.
+	Conversation bool
 }
 
 // Status is the daemon's build version and cache statistics.
@@ -99,19 +107,30 @@ func (o ReadOptions) apply(q url.Values) {
 	}
 }
 
+func (o ReadOptions) applyInclude(q url.Values) {
+	if o.Conversation {
+		q.Set("include", "conversation")
+	}
+}
+
 type changesResponse struct {
 	Changes []forge.Change `json:"changes"`
+	Author  string         `json:"author"`
 }
 
 func (c *Client) Change(ctx context.Context, repo forge.RepoRef, n int, o ReadOptions) (forge.Change, error) {
 	q := url.Values{"repo": {repo.String()}, "number": {strconv.Itoa(n)}}
 	o.apply(q)
+	o.applyInclude(q)
 	var r changesResponse
 	if err := c.do(ctx, http.MethodGet, "/v1/change", q, nil, &r); err != nil {
 		return forge.Change{}, err
 	}
 	if len(r.Changes) == 0 {
 		return forge.Change{}, ErrNotFound
+	}
+	if o.Conversation && r.Changes[0].Conversation == nil {
+		return forge.Change{}, ErrStaleDaemon
 	}
 	return r.Changes[0], nil
 }
@@ -123,6 +142,81 @@ func (c *Client) ListOpen(ctx context.Context, repo forge.RepoRef, o ReadOptions
 // ByBranch returns the changes of repo whose head is branch, in any state.
 func (c *Client) ByBranch(ctx context.Context, repo forge.RepoRef, branch string, o ReadOptions) ([]forge.Change, error) {
 	return c.list(ctx, "/v1/changes", url.Values{"repo": {repo.String()}, "head": {branch}}, o)
+}
+
+// ListQuery selects changes of a repo. An empty Head lists open changes and
+// accepts only State "open"; with a Head an empty State means every state.
+// Limit 0 means no limit.
+type ListQuery struct {
+	Head   string
+	Author string // a login or "@me"
+	State  string // open, closed, merged or all
+	Limit  int
+}
+
+// List returns the changes of repo matching q, newest first when State or
+// Limit is set. The result is checked against q here, so a daemon that
+// ignored a parameter cannot yield wrong data: State and Limit are applied
+// again, and an ignored Author or Conversation fails with ErrStaleDaemon.
+func (c *Client) List(ctx context.Context, repo forge.RepoRef, q ListQuery, o ReadOptions) ([]forge.Change, error) {
+	v := url.Values{"repo": {repo.String()}}
+	if q.Head != "" {
+		v.Set("head", q.Head)
+	}
+	switch {
+	case q.State != "":
+		v.Set("state", q.State)
+	case q.Head == "":
+		v.Set("state", "open")
+	}
+	if q.Author != "" {
+		v.Set("author", q.Author)
+	}
+	if q.Limit > 0 {
+		v.Set("limit", strconv.Itoa(q.Limit))
+	}
+	o.apply(v)
+	o.applyInclude(v)
+	var r changesResponse
+	if err := c.do(ctx, http.MethodGet, "/v1/changes", v, nil, &r); err != nil {
+		return nil, err
+	}
+	if q.Author != "" {
+		login := q.Author
+		if login == "@me" {
+			login = r.Author
+		}
+		if r.Author == "" || !strings.EqualFold(r.Author, login) {
+			return nil, ErrStaleDaemon
+		}
+		for _, ch := range r.Changes {
+			if !strings.EqualFold(ch.Author.Login, login) {
+				return nil, ErrStaleDaemon
+			}
+		}
+	}
+	if o.Conversation {
+		for _, ch := range r.Changes {
+			if ch.Conversation == nil {
+				return nil, ErrStaleDaemon
+			}
+		}
+	}
+	state := q.State
+	switch {
+	case state != "":
+	case q.Head == "":
+		state = "open"
+	case q.Limit > 0:
+		state = "all"
+	default:
+		return r.Changes, nil
+	}
+	limit := q.Limit
+	if limit <= 0 {
+		limit = math.MaxInt
+	}
+	return forge.SelectChanges(r.Changes, state, limit), nil
 }
 
 // Search runs a forge search query; a limit of 0 uses the daemon default.

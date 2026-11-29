@@ -2,6 +2,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -49,6 +50,9 @@ func New(c *cache.Cache, version string) *Handler {
 const (
 	defaultSearchLimit = 30
 	maxSearchLimit     = 100
+	// maxConversationChanges bounds include=conversation: it costs one
+	// conversation fetch per change.
+	maxConversationChanges = 50
 )
 
 type badRequest struct{ error }
@@ -59,6 +63,61 @@ type response struct {
 	Changes   []forge.Change `json:"changes"`
 	FetchedAt time.Time      `json:"fetchedAt"`
 	Negative  bool           `json:"negative"`
+	// Author is the login the list was filtered by, so a client can tell a
+	// daemon that ignored the author parameter from one that applied it.
+	Author string `json:"author,omitempty"`
+}
+
+// listQuery is the validated query of GET /v1/changes.
+type listQuery struct {
+	head, author string
+	state        string
+	limit        int
+	selects      bool // state or limit was given
+	conversation bool
+}
+
+func parseListQuery(q url.Values) (listQuery, error) {
+	lq := listQuery{head: q.Get("head"), author: q.Get("author"), state: q.Get("state"), limit: math.MaxInt}
+	switch lq.state {
+	case "open", "closed", "merged", "all":
+		lq.selects = true
+	case "":
+		lq.state = "all"
+		if lq.head == "" {
+			lq.state = "open"
+		}
+	default:
+		return lq, badf("invalid state %q", lq.state)
+	}
+	if lq.head == "" && lq.state != "open" {
+		return lq, badf("state %q needs head", lq.state)
+	}
+	if v := q.Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || !validLimit(n) {
+			return lq, badf("invalid limit %q", v)
+		}
+		lq.limit, lq.selects = n, true
+	}
+	var err error
+	lq.conversation, err = includeParam(q)
+	return lq, err
+}
+
+// includeParam reports whether include asks for the conversation. It is a
+// comma list of which only "conversation" is defined.
+func includeParam(q url.Values) (bool, error) {
+	v := q.Get("include")
+	if v == "" {
+		return false, nil
+	}
+	for part := range strings.SplitSeq(v, ",") {
+		if part != "conversation" {
+			return false, badf("invalid include %q", part)
+		}
+	}
+	return true, nil
 }
 
 func (s *server) changes(w http.ResponseWriter, r *http.Request) {
@@ -68,11 +127,79 @@ func (s *server) changes(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	k := forge.RepoOpen(repo)
-	if head := q.Get("head"); head != "" {
-		k = forge.ByBranch(repo, head)
+	lq, err := parseListQuery(q)
+	if err != nil {
+		writeError(w, err)
+		return
 	}
-	s.read(w, r, k)
+	opts, err := readOpts(q)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	k := forge.RepoOpen(repo)
+	if lq.head != "" {
+		k = forge.ByBranch(repo, lq.head)
+	}
+	res, err := s.c.Read(r.Context(), k, opts)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	out := response{FetchedAt: res.FetchedAt, Negative: res.Negative}
+	changes := res.Changes
+	if lq.author != "" {
+		// The list is the provider's open list, capped at its own bound.
+		if out.Author, err = s.resolveAuthor(r.Context(), repo, lq.author); err != nil {
+			writeError(w, err)
+			return
+		}
+		changes = byAuthor(changes, out.Author)
+	}
+	if lq.selects {
+		changes = forge.SelectChanges(changes, lq.state, lq.limit)
+	}
+	if lq.conversation {
+		if len(changes) > maxConversationChanges {
+			writeError(w, badf("too many changes for include=conversation: %d, at most %d", len(changes), maxConversationChanges))
+			return
+		}
+		if changes, err = s.withConversations(r.Context(), changes, opts); err != nil {
+			writeError(w, err)
+			return
+		}
+	}
+	out.Changes = nonNil(changes)
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *server) resolveAuthor(ctx context.Context, repo forge.RepoRef, author string) (string, error) {
+	if author != "@me" {
+		return author, nil
+	}
+	return s.c.Viewer(ctx, repo)
+}
+
+func byAuthor(cs []forge.Change, login string) []forge.Change {
+	out := make([]forge.Change, 0, len(cs))
+	for _, c := range cs {
+		if strings.EqualFold(c.Author.Login, login) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// withConversations returns cs refetched with their conversation attached.
+func (s *server) withConversations(ctx context.Context, cs []forge.Change, o cache.ReadOpts) ([]forge.Change, error) {
+	if len(cs) == 0 {
+		return cs, nil
+	}
+	refs := make([]forge.ChangeRef, len(cs))
+	for i, c := range cs {
+		refs[i] = forge.ChangeRef{Repo: c.Repo, Number: c.Number}
+	}
+	return s.c.ReadConversations(ctx, refs, o)
 }
 
 func (s *server) change(w http.ResponseWriter, r *http.Request) {
@@ -91,7 +218,12 @@ func (s *server) change(w http.ResponseWriter, r *http.Request) {
 		writeError(w, badf("invalid number %q", q.Get("number")))
 		return
 	}
-	s.read(w, r, forge.ChangeKey(repo, n))
+	conversation, err := includeParam(q)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	s.read(w, r, forge.ChangeKey(repo, n), conversation)
 }
 
 func (s *server) search(w http.ResponseWriter, r *http.Request) {
@@ -99,6 +231,10 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 	fg, query := q.Get("forge"), q.Get("q")
 	if fg == "" || query == "" {
 		writeError(w, badf("forge and q are required"))
+		return
+	}
+	if q.Has("include") {
+		writeError(w, badf("include is not supported on search"))
 		return
 	}
 	limit := defaultSearchLimit
@@ -109,10 +245,10 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.read(w, r, forge.Query(fg, query, limit))
+	s.read(w, r, forge.Query(fg, query, limit), false)
 }
 
-func (s *server) read(w http.ResponseWriter, r *http.Request, k forge.Key) {
+func (s *server) read(w http.ResponseWriter, r *http.Request, k forge.Key, conversation bool) {
 	opts, err := readOpts(r.URL.Query())
 	if err != nil {
 		writeError(w, err)
@@ -123,7 +259,14 @@ func (s *server) read(w http.ResponseWriter, r *http.Request, k forge.Key) {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, response{Changes: nonNil(res.Changes), FetchedAt: res.FetchedAt, Negative: res.Negative})
+	changes := res.Changes
+	if conversation {
+		if changes, err = s.withConversations(r.Context(), changes, opts); err != nil {
+			writeError(w, err)
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, response{Changes: nonNil(changes), FetchedAt: res.FetchedAt, Negative: res.Negative})
 }
 
 func (s *server) invalidate(w http.ResponseWriter, r *http.Request) {
