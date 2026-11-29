@@ -7,9 +7,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"time"
-
-	"golang.org/x/sync/errgroup"
 
 	"github.com/noamsto/forged/forge"
 )
@@ -36,19 +35,23 @@ func (c *Cache) ReadConversations(ctx context.Context, refs []forge.ChangeRef, o
 	}
 
 	changes := make([]forge.Change, len(refs))
-	var g errgroup.Group
+	errs := make([]error, len(refs))
+	var wg sync.WaitGroup
 	for i, ref := range refs {
-		g.Go(func() error {
+		wg.Go(func() {
 			res, err := c.Read(ctx, forge.ChangeKey(ref.Repo, ref.Number), o)
 			if err != nil {
-				return err
+				errs[i] = err
+				return
 			}
 			changes[i] = res.Changes[0]
-			return nil
 		})
 	}
-	if err := g.Wait(); err != nil {
-		return nil, err
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	maxAge := c.o.DefaultMaxAge
