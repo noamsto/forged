@@ -1,0 +1,14 @@
+direction: right
+gh: gh CLI consumers {shape: person}
+shim: internal/ghcompat\n+ createdAt reviews comments mergeCommit\nclosingIssuesReferences reviewThreads checkRuns\n+ --author {style.stroke: green}
+client: client/client.go\n+ List(ListQuery) + ReadOptions.Conversation {style.stroke: green}
+srv: internal/server\n+ author · state · limit · include=conversation {style.stroke: green}
+cache: internal/cache\n+ ReadConversations · Viewer · snapshot v2 {style.stroke: green}
+prov: internal/github\n+ light fields in changeFields\n+ conversation.go (batched, lazy) {style.stroke: green}
+model: forge/model.go\n+ IssueRef · Conversation · CheckRun ids {style.stroke: green}
+gh -> shim
+shim -> client
+client -> srv
+srv -> cache
+cache -> prov
+prov -> model

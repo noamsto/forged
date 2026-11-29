@@ -1,0 +1,16 @@
+direction: right
+gh: gh CLI consumers {shape: person}
+shim: internal/ghcompat\nfieldShapers (no createdAt, reviews, comments,\nclosingIssuesReferences, --author)
+client: client/client.go\nChange · ListOpen · ByBranch · Search
+srv: internal/server\n/v1/changes · /v1/change · /v1/search
+cache: internal/cache\nchangeEntry = forge.Change
+prov: internal/github\nchangeFields GraphQL
+model: forge/model.go\nChange · Checks · CheckRun (no ids)
+gap: consumers fall back to gh api / REST\n(threads, job ids, @me lists) {style.stroke: red}
+gh -> shim
+shim -> client
+client -> srv
+srv -> cache
+cache -> prov
+prov -> model
+shim -> gap: unsupported field {style.stroke: red}

@@ -191,7 +191,6 @@ func (p *Provider) Conversations(ctx context.Context, refs []forge.ChangeRef) (m
 	return out, nil
 }
 
-// Viewer returns the login of the authenticated user.
 func (p *Provider) Viewer(ctx context.Context) (string, error) {
 	resp, err := p.post(ctx, "query{viewer{login}}", map[string]any{})
 	if err != nil {
