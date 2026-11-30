@@ -247,6 +247,7 @@ func wantChecksFetch(t *testing.T, fake *forgetest.Fake, before int) {
 func TestInvalidateListRefetchesCarriedChecks(t *testing.T) {
 	k := forge.ChangeKey(repoA, 1)
 	branch := forge.ByBranch(repoA, "feat")
+	query := forge.Query("github", "q", 10)
 	for _, tc := range []struct {
 		name       string
 		invalidate forge.Key
@@ -256,18 +257,22 @@ func TestInvalidateListRefetchesCarriedChecks(t *testing.T) {
 		{"repo-open then list", forge.RepoOpen(repoA), forge.RepoOpen(repoA)},
 		{"by-branch then change", branch, k},
 		{"by-branch then list", branch, branch},
+		{"query then change", query, k},
+		{"query then list", query, query},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, clk, fake := newTestCache(t)
 			pending := withRollup(withBranch(withSHA(openChange(repoA, 1), "a"), "feat"), forge.RollupPending)
 			fake.SetChanges(repoA, []forge.Change{pending})
+			fake.SetSearch("q", []forge.Change{pending})
 			mustRead(t, c, k, ReadOpts{Checks: true})
-			if tc.invalidate.Kind == forge.KindByBranch {
+			if tc.invalidate.Kind != forge.KindRepoOpen {
 				mustRead(t, c, tc.invalidate, ReadOpts{}) // Invalidate touches only the members a list holds
 			}
 
 			clk.Advance(time.Second)
 			fake.SetChanges(repoA, []forge.Change{withRollup(pending, forge.RollupFail)})
+			fake.SetSearch("q", []forge.Change{withRollup(pending, forge.RollupFail)})
 			mustInvalidate(t, c, tc.invalidate)
 			before := fake.Calls("GetMany")
 

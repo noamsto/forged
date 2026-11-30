@@ -341,3 +341,27 @@ func TestSnapshotNegativeEntrySeedsNoChecksBaseline(t *testing.T) {
 		})
 	}
 }
+
+func TestSnapshotKeepsInvalidatedChecksStale(t *testing.T) {
+	c, clk, fake := newTestCache(t)
+	pending := withRollup(withSHA(openChange(repoA, 1), "a"), forge.RollupPending)
+	fake.SetChanges(repoA, []forge.Change{pending})
+	k := forge.ChangeKey(repoA, 1)
+	mustRead(t, c, k, ReadOpts{Checks: true})
+
+	clk.Advance(time.Second)
+	fake.SetChanges(repoA, []forge.Change{withRollup(pending, forge.RollupFail)})
+	mustInvalidate(t, c, forge.RepoOpen(repoA))
+	path := saveSnapshot(t, c)
+
+	c2 := newPeerCache(clk, fake)
+	if err := c2.LoadSnapshot(path); err != nil {
+		t.Fatalf("LoadSnapshot: %v", err)
+	}
+	before := fake.Calls("GetMany")
+	res := mustRead(t, c2, k, ReadOpts{Checks: true})
+	if got := res.Changes[0].Checks; got.Omitted || got.Rollup != forge.RollupFail {
+		t.Fatalf("checks = %+v, want the refetched fail rollup", got)
+	}
+	wantChecksFetch(t, fake, before)
+}
