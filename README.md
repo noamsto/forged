@@ -152,7 +152,10 @@ such as `1m`, or integer seconds) and `focus=1`. They answer
 
 Changes also carry `createdAt`, `base.sha`, `mergeCommit`, `closingIssues`
 (with `closingIssuesTruncated`), reviews with `id`, `authorAssociation` and
-`commitOid`, and check runs with `id`, `runId`, `runUrl` and `jobId`.
+`commitOid`, check runs with `id`, `runId`, `runUrl` and `jobId`, and `stack`
+(`number`, `size`, `baseRef`, `position`; omitted when the change is not
+stacked). The GitHub query asks for `PullRequest.stack`, so a GHES version
+without that field rejects it.
 
 The API changes only by addition. Clients must ignore unknown response fields
 and the server ignores unknown query parameters, so a client talking to an older
@@ -406,7 +409,7 @@ The command gets `FORGED_EVENT_TYPE`, `FORGED_REPO`, `FORGED_NUMBER`,
 variables are removed, except `FORGED_SOCKET`, so the command reaches the same
 daemon. Stdin is JSON, the event and the change as the daemon serves them (the whole
 change: it includes `createdAt`, `base.sha`, `mergeCommit`, `closingIssues` and
-check run ids, and never the conversation):
+check run ids, and `stack` when stacked, and never the conversation):
 
 ```json
 {"event": {"seq": 1, "type": "state.changed", "repo": {}, "number": 7, "old": "open", "new": "merged"}, "change": {}}

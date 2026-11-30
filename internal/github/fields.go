@@ -16,7 +16,8 @@ const changeFields = `id number url title author{__typename login ...on User{id 
 	`autoMergeRequest{authorEmail commitBody commitHeadline mergeMethod enabledAt enabledBy{login ...on User{id name}}} ` +
 	`commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){pageInfo{hasNextPage} nodes{__typename ` +
 	`...on CheckRun{databaseId name status conclusion startedAt completedAt detailsUrl checkSuite{workflowRun{databaseId url workflow{name}}}} ` +
-	`...on StatusContext{context state targetUrl createdAt}}}}}}}`
+	`...on StatusContext{context state targetUrl createdAt}}}}}}} ` +
+	`stack{number size baseRefName} stackEntry{position}`
 
 type wireActor struct {
 	Typename string `json:"__typename"`
@@ -129,6 +130,14 @@ type wirePR struct {
 		EnabledAt      *time.Time `json:"enabledAt"`
 		EnabledBy      *wireActor `json:"enabledBy"`
 	} `json:"autoMergeRequest"`
+	Stack *struct {
+		Number      int    `json:"number"`
+		Size        int    `json:"size"`
+		BaseRefName string `json:"baseRefName"`
+	} `json:"stack"`
+	StackEntry *struct {
+		Position int `json:"position"`
+	} `json:"stackEntry"`
 	Commits struct {
 		Nodes []struct {
 			Commit struct {
@@ -217,6 +226,12 @@ func mapChange(repo forge.RepoRef, w wirePR) forge.Change {
 			AuthorEmail:    am.AuthorEmail,
 			CommitHeadline: am.CommitHeadline,
 			CommitBody:     am.CommitBody,
+		}
+	}
+	if s := w.Stack; s != nil {
+		c.Stack = &forge.Stack{Number: s.Number, Size: s.Size, BaseRef: s.BaseRefName}
+		if w.StackEntry != nil {
+			c.Stack.Position = w.StackEntry.Position
 		}
 	}
 	if len(w.Commits.Nodes) > 0 {
