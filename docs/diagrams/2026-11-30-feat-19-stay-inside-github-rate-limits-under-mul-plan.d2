@@ -1,0 +1,25 @@
+direction: right
+
+readers: "Readers\n(gh shim, status bars, prdash)" {shape: person}
+read: "cache.Read\nmax-age 30s, SWR (unchanged)"
+sched: "Scheduler Tick\npollList / probe (unchanged)"
+fetchList: "cache.fetchList(trigger)\nListCalls[ByBranch.read|refresh|poll|invalidate]" {style.fill: "#e6f4ea"}
+bybranch: "github.ByBranch\npages of 20, cursor paging\nup to the same 100 cap" {style.fill: "#e6f4ea"; style.stroke: green; style.stroke-width: 3}
+listopen: "ListOpen\npages of 30 → 1 pt / page" {style.fill: "#e6f4ea"}
+getmany: "GetMany\n~1 pt / batch"
+classify: "rateLimitError / post\nKind primary|secondary, Resource\n+ Budget from X-RateLimit-* headers" {style.fill: "#e6f4ea"}
+budget: "GitHub primary GraphQL budget\n5,000 pts / hour" {shape: cylinder}
+status: "forged status\nBudget, LastRateLimit, ListCalls\n(+ PausedUntil, Calls)" {style.fill: "#e6f4ea"}
+costtest: "cost_test.go\nGitHub cost formula:\n1 pt per page" {shape: page; style.fill: "#e6f4ea"}
+
+readers -> read
+read -> fetchList: "read / refresh"
+sched -> fetchList: poll
+fetchList -> bybranch
+fetchList -> listopen
+bybranch -> budget: "1 pt each\n~830 pts/h" {style.stroke: green}
+getmany -> budget: "~1,000 pts/h"
+listopen -> budget: "~315 pts/h"
+budget -> classify: "response headers"
+classify -> status
+costtest -> bybranch: pins {style.stroke-dash: 3}

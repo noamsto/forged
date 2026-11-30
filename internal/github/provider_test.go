@@ -1083,7 +1083,8 @@ func TestGraphQLRateLimitOnHTTP200IgnoresUserText(t *testing.T) {
 
 func TestGraphQLRateLimitOnHTTP200SecondaryMessageIsSecondary(t *testing.T) {
 	p, _ := newProvider(t, func(w http.ResponseWriter, _ gqlRequest, _ int) {
-		w.Header().Set("X-RateLimit-Remaining", "1200")
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
 		_, _ = w.Write([]byte(`{"data":null,"errors":[{"type":"RATE_LIMITED","message":"You have exceeded a secondary rate limit."}]}`))
 	})
 
