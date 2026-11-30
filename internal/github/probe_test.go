@@ -6,8 +6,11 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	ghtransport "github.com/bored-engineer/github-conditional-http-transport"
 
@@ -177,4 +180,58 @@ func TestProbeServerError(t *testing.T) {
 	if _, err := p.Probe(context.Background(), alpha); err == nil {
 		t.Fatal("want error on 500")
 	}
+}
+
+func TestProbeRateLimitShapes(t *testing.T) {
+	reset := time.Now().Add(20 * time.Minute).Truncate(time.Second)
+	longSecondary := `{"documentation_url":"https://docs.github.com/` + strings.Repeat("x", 150) +
+		`","message":"You have exceeded a secondary rate limit."}`
+	tests := []struct {
+		name    string
+		status  int
+		headers map[string]string
+		body    string
+		want    func(before, after time.Time) (lo, hi time.Time) // nil: not a rate limit
+	}{
+		{"403 secondary body past 150 bytes", http.StatusForbidden, nil, longSecondary, afterMinute},
+		{"429 secondary no headers", http.StatusTooManyRequests, nil, `{"message":"You have exceeded a secondary rate limit"}`, afterMinute},
+		{"403 primary reset", http.StatusForbidden, map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": strconv.FormatInt(reset.Unix(), 10)}, `{"message":"API rate limit exceeded"}`,
+			func(_, _ time.Time) (time.Time, time.Time) { return reset, reset }},
+		{"403 permission", http.StatusForbidden, nil, `{"message":"Resource not accessible"}`, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := newProbeProvider(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				for k, v := range tt.headers {
+					w.Header().Set(k, v)
+				}
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+
+			before := time.Now()
+			_, err := p.Probe(context.Background(), alpha)
+			after := time.Now()
+
+			var rl *forge.RateLimitError
+			isRL := errors.As(err, &rl)
+			if tt.want == nil {
+				if err == nil || isRL {
+					t.Fatalf("err = %v, want a plain error", err)
+				}
+				return
+			}
+			if !isRL {
+				t.Fatalf("err = %v, want *forge.RateLimitError", err)
+			}
+			lo, hi := tt.want(before, after)
+			if rl.RetryAfter.Before(lo) || rl.RetryAfter.After(hi) {
+				t.Errorf("RetryAfter = %v, want in [%v, %v]", rl.RetryAfter, lo, hi)
+			}
+		})
+	}
+}
+
+func afterMinute(before, after time.Time) (time.Time, time.Time) {
+	return before.Add(time.Minute), after.Add(time.Minute)
 }

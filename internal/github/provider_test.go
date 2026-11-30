@@ -817,3 +817,54 @@ func TestNewDefaultClientHasTimeout(t *testing.T) {
 		t.Errorf("default client Timeout = %v, want 30s", got)
 	}
 }
+
+func TestRateLimitShapes(t *testing.T) {
+	const secondary = `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`
+	tests := []struct {
+		name    string
+		status  int
+		headers map[string]string
+		body    string
+		want    time.Duration // 0: not a rate limit
+	}{
+		{"403 secondary no headers", http.StatusForbidden, nil, secondary, time.Minute},
+		{"429 secondary no headers", http.StatusTooManyRequests, nil, secondary, time.Minute},
+		{"403 secondary with Retry-After", http.StatusForbidden, map[string]string{"Retry-After": "90"}, secondary, 90 * time.Second},
+		{"403 abuse detection", http.StatusForbidden, nil, `{"message":"You have triggered an abuse detection mechanism."}`, time.Minute},
+		{"403 Retry-After with headroom", http.StatusForbidden, map[string]string{"Retry-After": "30", "X-RateLimit-Remaining": "4999"}, `{"message":"forbidden"}`, 30 * time.Second},
+		{"403 permission", http.StatusForbidden, map[string]string{"X-RateLimit-Remaining": "4999"}, `{"message":"Resource not accessible"}`, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p, _ := newProvider(t, func(w http.ResponseWriter, _ gqlRequest, _ int) {
+				for k, v := range tt.headers {
+					w.Header().Set(k, v)
+				}
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+			})
+
+			before := time.Now()
+			_, err := p.Get(context.Background(), alpha, 5)
+			after := time.Now()
+
+			var rl *forge.RateLimitError
+			isRL := errors.As(err, &rl)
+			if tt.want == 0 {
+				if isRL {
+					t.Fatalf("err = %v, want a plain error", err)
+				}
+				if err == nil || !strings.Contains(err.Error(), "403") {
+					t.Fatalf("err = %v, want it to contain 403", err)
+				}
+				return
+			}
+			if !isRL {
+				t.Fatalf("err = %v, want *forge.RateLimitError", err)
+			}
+			if rl.RetryAfter.Before(before.Add(tt.want)) || rl.RetryAfter.After(after.Add(tt.want)) {
+				t.Errorf("RetryAfter = %v, want now+%v (now in [%v, %v])", rl.RetryAfter, tt.want, before, after)
+			}
+		})
+	}
+}

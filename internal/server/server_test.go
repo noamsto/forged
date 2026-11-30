@@ -765,3 +765,23 @@ func TestIncludeConversationUnsupportedProviderIs501(t *testing.T) {
 		t.Fatalf("status = %d, want 501", rec.Code)
 	}
 }
+
+func TestStatusReportsPausedUntil(t *testing.T) {
+	h := setup(t)
+	until := h.clk.Now().Add(time.Hour)
+	h.fake.SetError("GetMany", &forge.RateLimitError{RetryAfter: until})
+	if _, err := h.cl.Change(context.Background(), repo, 1, client.ReadOptions{}); err == nil {
+		t.Fatal("Change succeeded, want a rate-limit error")
+	}
+	st, err := h.cl.Status(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stats cache.Stats
+	if err := json.Unmarshal(st.Stats, &stats); err != nil {
+		t.Fatal(err)
+	}
+	if got := stats.PausedUntil["github/github.com"]; !got.Equal(until) {
+		t.Fatalf("PausedUntil = %v, want %v", got, until)
+	}
+}
