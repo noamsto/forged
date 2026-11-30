@@ -2,6 +2,7 @@ package cache
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/noamsto/forged/forge"
 )
@@ -100,4 +101,21 @@ func (c *Cache) watched(k forge.Key) bool {
 		}
 	}
 	return false
+}
+
+// subWantsChecks reports whether a subscriber that receives check events
+// matches k. Requires c.mu.
+func (c *Cache) subWantsChecks(k forge.Key) bool {
+	for s := range c.subs {
+		if s.f.matches(k) && s.f.wantsChecks() {
+			return true
+		}
+	}
+	return false
+}
+
+func (f Filter) wantsChecks() bool {
+	return len(f.Types) == 0 || slices.ContainsFunc(f.Types, func(t forge.EventType) bool {
+		return strings.HasPrefix(string(t), "checks.")
+	})
 }

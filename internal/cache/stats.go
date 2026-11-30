@@ -40,10 +40,10 @@ func (c *Cache) Stats() Stats {
 	s := Stats{PausedUntil: map[string]time.Time{}}
 	c.mu.Lock()
 	now := c.o.Clock.Now()
-	members := c.leasedMembers(now)
+	members, checksMembers := c.leasedMembers(now), c.checksMembers(now)
 	s.Keys = len(c.changes) + len(c.lists)
 	for k, e := range c.changes {
-		switch c.changeTier(now, k, e, members) {
+		switch c.changeTier(now, k, e, members, checksMembers) {
 		case tierHot:
 			s.Hot++
 		case tierWarm:

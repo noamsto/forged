@@ -144,7 +144,7 @@ func TestWatchKeepsKeyLeasedPastLeaseTTL(t *testing.T) {
 	c, clk, fake := newTestCache(t)
 	pending := withRollup(openChange(repoA, 1), forge.RollupPending)
 	fake.SetChanges(repoA, []forge.Change{pending})
-	mustRead(t, c, forge.ChangeKey(repoA, 1), ReadOpts{})
+	mustRead(t, c, forge.ChangeKey(repoA, 1), ReadOpts{Checks: true})
 
 	ch, _ := mustSubscribe(t, c, Filter{Repo: repoA, Number: 1})
 

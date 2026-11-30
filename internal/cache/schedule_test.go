@@ -53,7 +53,7 @@ func byNumber(t *testing.T, res Result, n int) forge.Change {
 func TestSchedLeaseLapseStopsPolling(t *testing.T) {
 	c, clk, fake := newTestCache(t)
 	fake.SetChanges(repoA, []forge.Change{pendingChange(repoA, 1)})
-	mustRead(t, c, forge.ChangeKey(repoA, 1), ReadOpts{})
+	mustRead(t, c, forge.ChangeKey(repoA, 1), ReadOpts{Checks: true})
 	wantCalls(t, fake, "GetMany", 1)
 
 	tick(c, clk, DefaultOptions().LeaseTTL+time.Second)
@@ -65,7 +65,7 @@ func TestSchedLeaseLapseStopsPolling(t *testing.T) {
 func TestSchedTierStats(t *testing.T) {
 	c, clk, fake := newTestCache(t)
 	fake.SetChanges(repoA, []forge.Change{pendingChange(repoA, 1), openChange(repoA, 2)})
-	mustRead(t, c, forge.ChangeKey(repoA, 1), ReadOpts{})
+	mustRead(t, c, forge.ChangeKey(repoA, 1), ReadOpts{Checks: true})
 	mustRead(t, c, forge.ChangeKey(repoA, 2), ReadOpts{})
 
 	c.Tick(context.Background())
@@ -82,7 +82,7 @@ func TestSchedTierStats(t *testing.T) {
 func TestSchedHotPendingRefetchesAtHotInterval(t *testing.T) {
 	c, clk, fake := newTestCache(t)
 	fake.SetChanges(repoA, []forge.Change{pendingChange(repoA, 1)})
-	mustRead(t, c, forge.ChangeKey(repoA, 1), ReadOpts{})
+	mustRead(t, c, forge.ChangeKey(repoA, 1), ReadOpts{Checks: true})
 
 	tick(c, clk, 24*time.Second)
 	wantCalls(t, fake, "GetMany", 1)
@@ -94,8 +94,8 @@ func TestSchedHotPendingRefetchesAtHotInterval(t *testing.T) {
 func TestSchedHotChangesShareOneGetMany(t *testing.T) {
 	c, clk, fake := newTestCache(t)
 	fake.SetChanges(repoA, []forge.Change{pendingChange(repoA, 1), pendingChange(repoA, 2)})
-	mustRead(t, c, forge.ChangeKey(repoA, 1), ReadOpts{})
-	mustRead(t, c, forge.ChangeKey(repoA, 2), ReadOpts{})
+	mustRead(t, c, forge.ChangeKey(repoA, 1), ReadOpts{Checks: true})
+	mustRead(t, c, forge.ChangeKey(repoA, 2), ReadOpts{Checks: true})
 	wantCalls(t, fake, "GetMany", 2)
 
 	tick(c, clk, 25*time.Second)
@@ -215,7 +215,7 @@ func TestSchedRepoOpenPendingMemberRefetchedWithoutProbeChange(t *testing.T) {
 	c, clk, fake := newTestCache(t)
 	fake.SetChanges(repoA, []forge.Change{pendingChange(repoA, 1), openChange(repoA, 2)})
 	t0 := clk.Now()
-	mustRead(t, c, forge.RepoOpen(repoA), ReadOpts{})
+	mustRead(t, c, forge.RepoOpen(repoA), ReadOpts{Checks: true})
 	wantCalls(t, fake, "ListOpen", 1)
 	getMany := fake.Calls("GetMany")
 
@@ -244,7 +244,7 @@ func TestSchedRepoOpenPendingMemberRefetchedWithoutProbeChange(t *testing.T) {
 func TestSchedBackoffDoublesToCapAndResets(t *testing.T) {
 	c, clk, fake := newTestCache(t, withLease(24*time.Hour), withEvict(48*time.Hour))
 	fake.SetChanges(repoA, []forge.Change{pendingChange(repoA, 1)})
-	mustRead(t, c, forge.ChangeKey(repoA, 1), ReadOpts{})
+	mustRead(t, c, forge.ChangeKey(repoA, 1), ReadOpts{Checks: true})
 	fake.FailAll(errors.New("boom"))
 
 	calls := fake.Calls("GetMany")
@@ -273,7 +273,7 @@ func TestSchedRateLimitPausesProvider(t *testing.T) {
 	c, clk, fake := newTestCache(t)
 	fake.SetChanges(repoA, []forge.Change{pendingChange(repoA, 1)})
 	k := forge.ChangeKey(repoA, 1)
-	mustRead(t, c, k, ReadOpts{})
+	mustRead(t, c, k, ReadOpts{Checks: true})
 
 	clk.Advance(25 * time.Second)
 	retryAfter := clk.Now().Add(3 * time.Minute)
@@ -306,9 +306,9 @@ func TestSchedPerRefRateLimitPausesProvider(t *testing.T) {
 	c, clk, fake := newTestCache(t)
 	fake.SetChanges(repoA, []forge.Change{pendingChange(repoA, 1)})
 	fake.SetChanges(repoB, []forge.Change{pendingChange(repoB, 1)})
-	mustRead(t, c, forge.ChangeKey(repoA, 1), ReadOpts{})
+	mustRead(t, c, forge.ChangeKey(repoA, 1), ReadOpts{Checks: true})
 	kb := forge.ChangeKey(repoB, 1)
-	mustRead(t, c, kb, ReadOpts{})
+	mustRead(t, c, kb, ReadOpts{Checks: true})
 	wantCalls(t, fake, "GetMany", 2)
 
 	clk.Advance(25 * time.Second)
@@ -593,4 +593,73 @@ func TestSchedProbeChangedRefetchesOnlyDueMembers(t *testing.T) {
 	tick(c, clk, time.Minute)
 	wantCalls(t, fake, "ListOpen", 2)
 	wantCalls(t, fake, "ByBranch", 2)
+}
+
+func TestSchedLightKeyPolledLight(t *testing.T) {
+	c, clk, fake := newTestCache(t)
+	fake.SetChanges(repoA, []forge.Change{openChange(repoA, 1)})
+	mustRead(t, c, forge.ChangeKey(repoA, 1), ReadOpts{})
+	fake.SetProbe(repoA, true)
+
+	tick(c, clk, 2*time.Minute)
+	wantCalls(t, fake, "GetMany", 2)
+	for i, o := range fake.GetManyOptions() {
+		if o.Checks {
+			t.Fatalf("GetMany %d options = %+v, want light", i, o)
+		}
+	}
+}
+
+func TestSchedChecksWantedMemberNotSkippedByListRefetch(t *testing.T) {
+	c, clk, fake := newTestCache(t)
+	fake.SetChanges(repoA, []forge.Change{openChange(repoA, 1)})
+	mustRead(t, c, forge.RepoOpen(repoA), ReadOpts{Checks: true})
+	getMany := fake.Calls("GetMany")
+	fake.SetProbe(repoA, true)
+
+	tick(c, clk, 2*time.Minute)
+	wantCalls(t, fake, "ListOpen", 2)
+	refs, opts := fake.GetManyRefs(), fake.GetManyOptions()
+	want := []forge.ChangeRef{{Repo: repoA, Number: 1}}
+	for i := getMany; i < len(refs); i++ {
+		if opts[i].Checks && slices.Equal(refs[i], want) {
+			return
+		}
+	}
+	t.Fatalf("GetMany calls after tick = %v %v, want a checks fetch of #1", refs[getMany:], opts[getMany:])
+}
+
+func TestSchedPendingIsHotOnlyWhileChecksWanted(t *testing.T) {
+	c, clk, fake := newTestCache(t)
+	fake.SetChanges(repoA, []forge.Change{pendingChange(repoA, 1)})
+	k := forge.ChangeKey(repoA, 1)
+	mustRead(t, c, k, ReadOpts{Checks: true})
+	if s := c.Stats(); s.Hot != 1 {
+		t.Fatalf("stats = %+v, want hot 1 while checks wanted", s)
+	}
+
+	clk.Advance(DefaultOptions().LeaseTTL + time.Second)
+	mustRead(t, c, k, maxAge(time.Hour))
+	if s := c.Stats(); s.Hot != 0 || s.Warm != 1 {
+		t.Fatalf("stats = %+v, want hot 0 warm 1 once checks lapsed", s)
+	}
+}
+
+func TestSchedProbeUnchangedRevalidatesChecks(t *testing.T) {
+	c, clk, fake := newTestCache(t)
+	fake.SetChanges(repoA, []forge.Change{openChange(repoA, 1)})
+	k := forge.ChangeKey(repoA, 1)
+	mustRead(t, c, k, ReadOpts{Checks: true})
+	fake.SetProbe(repoA, false)
+
+	tick(c, clk, 2*time.Minute)
+	wantCalls(t, fake, "Probe", 1)
+	mustRead(t, c, k, checksRead(30*time.Second))
+	c.mu.Lock()
+	refreshing := len(c.refreshing)
+	c.mu.Unlock()
+	if refreshing != 0 {
+		t.Fatalf("background refreshes = %d, want 0 (checks revalidated)", refreshing)
+	}
+	wantCalls(t, fake, "GetMany", 1)
 }

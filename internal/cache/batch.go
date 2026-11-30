@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"cmp"
 	"context"
 	"sync"
 	"time"
@@ -11,12 +12,14 @@ import (
 
 const defaultMaxBatch = 50
 
-// batcher coalesces change fetches for one provider into GetMany calls: refs
-// queue for the batch window or until MaxBatch accumulate.
+// batcher coalesces change fetches of one view (light or checks) for one
+// provider into GetMany calls: refs queue for the batch window or until the
+// batch cap accumulate.
 type batcher struct {
 	name    string
 	meter   *meter
 	p       forge.Provider
+	opts    forge.FetchOptions
 	clock   clock.Clock
 	window  time.Duration
 	timeout time.Duration
@@ -34,15 +37,19 @@ type outcome struct {
 	start time.Time
 }
 
-func newBatcher(name string, p forge.Provider, clk clock.Clock, window, timeout time.Duration, m *meter) *batcher {
-	maxBatch := p.Capabilities().MaxBatch
-	if maxBatch == 0 {
-		maxBatch = defaultMaxBatch
+// newBatcher builds the batcher of one fetch view: a checks batcher is
+// capped at MaxChecksBatch, falling back to MaxBatch.
+func newBatcher(name string, p forge.Provider, opts forge.FetchOptions, clk clock.Clock, window, timeout time.Duration, m *meter) *batcher {
+	caps := p.Capabilities()
+	maxBatch := cmp.Or(caps.MaxBatch, defaultMaxBatch)
+	if opts.Checks {
+		maxBatch = cmp.Or(caps.MaxChecksBatch, maxBatch)
 	}
 	return &batcher{
 		name:    name,
 		meter:   m,
 		p:       p,
+		opts:    opts,
 		clock:   clk,
 		window:  window,
 		timeout: timeout,
@@ -138,7 +145,7 @@ func (b *batcher) run(bt batch) {
 	defer cancel()
 	start := b.clock.Now()
 	end := b.meter.begin(b.name, "GetMany")
-	got, err := b.p.GetMany(ctx, refs, forge.FetchOptions{Checks: true})
+	got, err := b.p.GetMany(ctx, refs, b.opts)
 	end()
 	for ref, waiters := range bt {
 		o := outcome{Fetched: got[ref], start: start}

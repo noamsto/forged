@@ -60,22 +60,33 @@ func (c *Cache) leasedMembers(now time.Time) map[forge.ChangeRef]bool {
 }
 
 // hotContent: state the repo probe cannot see moving, or a subscribed change,
-// so it is polled directly. Requires c.mu.
-func (c *Cache) hotContent(now time.Time, k forge.Key, e *changeEntry) bool {
-	return e.ok && e.val.IsOpen() && (e.val.Checks.Rollup == forge.RollupPending ||
-		e.val.Mergeable == forge.MergeableUnknown ||
-		now.Before(e.focusUntil) || now.Before(e.hotUntil) || c.watched(k))
+// so it is polled directly. Pending checks count only while checks are wanted
+// (checksMembers from checksMembers). Requires c.mu.
+func (c *Cache) hotContent(now time.Time, k forge.Key, e *changeEntry, checksMembers map[forge.ChangeRef]bool) bool {
+	return e.ok && e.val.IsOpen() && (e.val.Mergeable == forge.MergeableUnknown ||
+		now.Before(e.focusUntil) || now.Before(e.hotUntil) || c.watched(k) ||
+		e.val.Checks.Rollup == forge.RollupPending && c.checksWanted(now, k, checksMembers))
 }
 
 // Requires c.mu.
-func (c *Cache) changeTier(now time.Time, k forge.Key, e *changeEntry, members map[forge.ChangeRef]bool) tier {
+func (c *Cache) changeTier(now time.Time, k forge.Key, e *changeEntry, members, checksMembers map[forge.ChangeRef]bool) tier {
 	switch {
 	case !c.leased(now, e.lastRead) && !members[forge.ChangeRef{Repo: k.Repo, Number: k.Number}] && !c.watched(k):
 		return tierCold
-	case c.hotContent(now, k, e):
+	case c.hotContent(now, k, e, checksMembers):
 		return tierHot
 	}
 	return tierWarm
+}
+
+// pollTimes returns the fetch and full-fetch times that schedule e: for a
+// present change whose checks are wanted, when its checks were fetched, as a
+// light refetch does not poll it. Requires c.mu.
+func (c *Cache) pollTimes(now time.Time, k forge.Key, e *changeEntry, checksMembers map[forge.ChangeRef]bool) (fetchedAt, fullAt time.Time, checks bool) {
+	if e.ok && c.checksWanted(now, k, checksMembers) {
+		return e.checksAt, e.checksAt, true
+	}
+	return e.fetchedAt, e.fullAt, false
 }
 
 type tickPlan struct {
@@ -185,27 +196,28 @@ func (c *Cache) plan(now time.Time) map[string]*tickPlan {
 	}
 
 	members := c.leasedMembers(now)
+	checksMembers := c.checksMembers(now)
 	for k, e := range c.changes {
 		ref := forge.ChangeRef{Repo: k.Repo, Number: k.Number}
-		t := c.changeTier(now, k, e, members)
-		if t == tierCold || refetched[ref] {
+		t := c.changeTier(now, k, e, members, checksMembers)
+		fetchedAt, fullAt, checks := c.pollTimes(now, k, e, checksMembers)
+		if t == tierCold || refetched[ref] && !checks {
 			continue
 		}
 		tp := planFor(k)
 		if tp == nil {
 			continue
 		}
-		fullAt := e.fullAt
 		if e.fetchedAt.IsZero() { // marked stale: refetch rather than revalidate
 			fullAt = time.Time{}
 		}
 		switch {
 		case t == tierHot:
-			if e.due(now, e.fetchedAt, c.o.HotInterval) {
+			if e.due(now, fetchedAt, c.o.HotInterval) {
 				tp.changes[ref] = c.o.HotInterval
 			}
 		case e.ok && e.val.IsTerminal():
-			if e.due(now, e.fetchedAt, c.o.TerminalTTL) {
+			if e.due(now, fetchedAt, c.o.TerminalTTL) {
 				tp.changes[ref] = c.o.TerminalTTL
 			}
 		case e.due(now, fullAt, c.o.WarmMaxAge):
@@ -213,7 +225,7 @@ func (c *Cache) plan(now time.Time) map[string]*tickPlan {
 		default:
 			rp := tp.repo(k.Repo)
 			rp.changes = append(rp.changes, ref)
-			rp.due = rp.due || e.due(now, e.fetchedAt, c.warmInterval(e.q))
+			rp.due = rp.due || e.due(now, fetchedAt, c.warmInterval(e.q))
 		}
 	}
 	return plans
@@ -238,7 +250,7 @@ func (c *Cache) runPlan(ctx context.Context, name string, tp *tickPlan) {
 // pollChanges fetches refs in one immediate batch; a failed ref backs off from
 // its poll interval.
 func (c *Cache) pollChanges(name string, refs map[forge.ChangeRef]time.Duration) {
-	got := c.batcher(name).do(slices.Collect(maps.Keys(refs)), true)
+	got := c.fetchViews(name, slices.Collect(maps.Keys(refs)), true)
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -304,13 +316,17 @@ func (c *Cache) probe(ctx context.Context, name string, r forge.RepoRef, rp *rep
 				revalidate = append(revalidate, e.refs...)
 			}
 		}
+		checksMembers := c.checksMembers(now)
 		for _, ref := range revalidate {
 			k := forge.ChangeKey(ref.Repo, ref.Number)
 			e := c.changes[k]
-			if e == nil || e.fetchedAt.IsZero() || c.hotContent(now, k, e) {
+			if e == nil || e.fetchedAt.IsZero() || c.hotContent(now, k, e, checksMembers) {
 				continue
 			}
 			e.fetchedAt, e.backoff = now, 0
+			if e.ok && !e.val.Checks.Omitted {
+				e.checksAt = now
+			}
 		}
 		c.mu.Unlock()
 		return
@@ -337,12 +353,18 @@ func (c *Cache) probe(ctx context.Context, name string, r forge.RepoRef, rp *rep
 		}
 	}
 	refs := map[forge.ChangeRef]time.Duration{}
+	checksMembers := c.checksMembers(now)
 	for _, ref := range rp.changes {
-		e := c.changes[forge.ChangeKey(ref.Repo, ref.Number)]
-		if e == nil || inLists[ref] {
+		k := forge.ChangeKey(ref.Repo, ref.Number)
+		e := c.changes[k]
+		if e == nil {
 			continue
 		}
-		if e.fetchedAt.IsZero() || e.due(now, e.fullAt, c.warmInterval(e.q)) {
+		_, fullAt, checks := c.pollTimes(now, k, e, checksMembers)
+		if inLists[ref] && !checks {
+			continue
+		}
+		if e.fetchedAt.IsZero() || e.due(now, fullAt, c.warmInterval(e.q)) {
 			refs[ref] = c.o.WarmInterval
 		}
 	}

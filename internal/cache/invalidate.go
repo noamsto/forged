@@ -22,7 +22,7 @@ func (c *Cache) Invalidate(ctx context.Context, k forge.Key) error {
 		return rl
 	}
 	now := c.o.Clock.Now()
-	c.touch(k, false)
+	c.touch(k, false, false)
 	if k.IsList() {
 		c.listEntry(k).q = 0
 	}
@@ -35,7 +35,7 @@ func (c *Cache) Invalidate(ctx context.Context, k forge.Key) error {
 	case k.Kind == forge.KindRepoOpen:
 		for ck, e := range c.changes {
 			if ck.Repo == k.Repo {
-				e.fetchedAt = time.Time{}
+				e.fetchedAt, e.checksAt = time.Time{}, time.Time{}
 				e.staleConv()
 			}
 		}
@@ -49,9 +49,10 @@ func (c *Cache) Invalidate(ctx context.Context, k forge.Key) error {
 			}
 		}
 	}
+	checks := !k.IsList() && c.checksWanted(now, k, c.checksMembers(now))
 	c.mu.Unlock()
 
-	return c.flight(ctx, "invalidate:"+k.String(), c.fetchTimeout(k), func(fctx context.Context) error {
+	return c.flight(ctx, viewKey("invalidate:"+k.String(), checks), c.fetchTimeout(k), func(fctx context.Context) error {
 		if k.IsList() {
 			return c.fetchList(fctx, name, k)
 		}

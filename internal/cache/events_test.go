@@ -71,7 +71,9 @@ func wantStillOpen(t *testing.T, ch <-chan forge.ChangeEvent) {
 }
 
 func TestEventsMappedWithConsecutiveSeqs(t *testing.T) {
-	c, clk, fake := cachedFirst(t)
+	c, clk, fake := newTestCache(t)
+	fake.SetChanges(repoA, []forge.Change{openChange(repoA, 1)})
+	mustRead(t, c, forge.ChangeKey(repoA, 1), ReadOpts{Checks: true})
 	ch, _ := mustSubscribe(t, c, Filter{Repo: repoA})
 
 	cur := withRollup(openChange(repoA, 1), forge.RollupFail)

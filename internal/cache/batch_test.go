@@ -264,3 +264,33 @@ func TestBatchStaleMembersOnlyGoThroughGetMany(t *testing.T) {
 		t.Fatalf("GetMany refs = %v, want only #1", refs)
 	}
 }
+
+func TestBatchChecksRespectMaxChecksBatch(t *testing.T) {
+	c, _, fake := newTestCache(t)
+	fake.SetChanges(repoA, openChanges(repoA, seq(1, 45)...))
+
+	res := mustRead(t, c, forge.RepoOpen(repoA), ReadOpts{Checks: true})
+	if len(res.Changes) != 45 {
+		t.Fatalf("changes = %d, want 45", len(res.Changes))
+	}
+	wantCalls(t, fake, "ListOpen", 1)
+	refs, opts := fake.GetManyRefs(), fake.GetManyOptions()
+	total := 0
+	for i, rs := range refs {
+		if !opts[i].Checks {
+			t.Fatalf("GetMany %d options = %+v, want checks", i, opts[i])
+		}
+		if len(rs) > 20 {
+			t.Fatalf("GetMany %d has %d refs, want at most 20", i, len(rs))
+		}
+		total += len(rs)
+	}
+	if total != 45 {
+		t.Fatalf("GetMany refs total = %d, want 45", total)
+	}
+	for _, ch := range res.Changes {
+		if ch.Checks.Rollup != forge.RollupPass {
+			t.Fatalf("#%d checks = %+v, want pass", ch.Number, ch.Checks)
+		}
+	}
+}

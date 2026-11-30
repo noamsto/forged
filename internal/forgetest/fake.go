@@ -199,7 +199,7 @@ func (f *Fake) ListOpen(ctx context.Context, r forge.RepoRef) ([]forge.Change, e
 	var out []forge.Change
 	for _, c := range f.changes[r] {
 		if c.IsOpen() {
-			out = append(out, c)
+			out = append(out, light(c))
 		}
 	}
 	slices.SortFunc(out, func(a, b forge.Change) int { return b.Number - a.Number })
@@ -240,7 +240,7 @@ func (f *Fake) GetMany(ctx context.Context, refs []forge.ChangeRef, o forge.Fetc
 		}
 		if c, ok := f.lookup(ref.Repo, ref.Number); ok {
 			if !o.Checks {
-				c.Checks = forge.Checks{Omitted: true}
+				c = light(c)
 			}
 			out[ref] = forge.Fetched{Change: c}
 			continue
@@ -298,7 +298,7 @@ func (f *Fake) ByBranch(ctx context.Context, r forge.RepoRef, branch string) ([]
 	var out []forge.Change
 	for _, c := range f.changes[r] {
 		if c.Head.Ref == branch {
-			out = append(out, c)
+			out = append(out, light(c))
 		}
 	}
 	slices.SortFunc(out, func(a, b forge.Change) int { return b.Number - a.Number })
@@ -311,7 +311,11 @@ func (f *Fake) Search(ctx context.Context, query string, _ int) ([]forge.Change,
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return slices.Clone(f.search[query]), nil
+	var out []forge.Change
+	for _, c := range f.search[query] {
+		out = append(out, light(c))
+	}
+	return out, nil
 }
 
 func (f *Fake) Probe(ctx context.Context, r forge.RepoRef) (forge.ProbeResult, error) {
@@ -324,6 +328,12 @@ func (f *Fake) Probe(ctx context.Context, r forge.RepoRef) (forge.ProbeResult, e
 		return forge.ProbeResult{}, err
 	}
 	return forge.ProbeResult{Changed: f.probe[r]}, nil
+}
+
+// light returns c as a fetch that did not select checks returns it.
+func light(c forge.Change) forge.Change {
+	c.Checks = forge.Checks{Omitted: true}
+	return c
 }
 
 // lookup requires f.mu held.
