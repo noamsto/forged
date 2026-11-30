@@ -144,7 +144,7 @@ func TestWatchKeepsKeyLeasedPastLeaseTTL(t *testing.T) {
 	c, clk, fake := newTestCache(t)
 	pending := withRollup(openChange(repoA, 1), forge.RollupPending)
 	fake.SetChanges(repoA, []forge.Change{pending})
-	mustRead(t, c, forge.ChangeKey(repoA, 1), ReadOpts{})
+	mustRead(t, c, forge.ChangeKey(repoA, 1), ReadOpts{Checks: true})
 
 	ch, _ := mustSubscribe(t, c, Filter{Repo: repoA, Number: 1})
 
@@ -192,4 +192,63 @@ func TestWatchSubscribeUnsupportedHost(t *testing.T) {
 	if got := totalCalls(fake); got != 0 {
 		t.Fatalf("upstream calls = %d, want 0", got)
 	}
+}
+
+func wantEventTypes(t *testing.T, ch <-chan forge.ChangeEvent, want ...forge.EventType) {
+	t.Helper()
+	for _, w := range want {
+		if ev := recvEvent(t, ch); ev.Type != w {
+			t.Fatalf("event = %+v, want type %s", ev, w)
+		}
+	}
+	wantNoEvent(t, ch)
+}
+
+func TestWatchCheckEventsSurviveLightRefetch(t *testing.T) {
+	c, _, fake := newTestCache(t)
+	k := forge.ChangeKey(repoA, 1)
+	ch, _ := mustSubscribe(t, c, Filter{Repo: repoA})
+	fake.SetChanges(repoA, []forge.Change{withSHA(openChange(repoA, 1), "a")})
+	mustRead(t, c, k, ReadOpts{Checks: true})
+
+	pending := withRollup(withSHA(openChange(repoA, 1), "b"), forge.RollupPending)
+	fake.SetChanges(repoA, []forge.Change{pending})
+	mustRead(t, c, forge.RepoOpen(repoA), maxAge(0))
+	mustRead(t, c, k, checksRead(0))
+	fake.SetChanges(repoA, []forge.Change{withRollup(pending, forge.RollupPass)})
+	mustRead(t, c, k, checksRead(0))
+
+	wantEventTypes(t, ch, forge.EventHeadChanged, forge.EventChecksStarted, forge.EventChecksCompleted)
+}
+
+func TestWatchLightRefetchAloneEmitsNoCheckEvent(t *testing.T) {
+	c, _, fake := newTestCache(t)
+	ch, _ := mustSubscribe(t, c, Filter{Repo: repoA})
+	fake.SetChanges(repoA, []forge.Change{withSHA(openChange(repoA, 1), "a")})
+	mustRead(t, c, forge.ChangeKey(repoA, 1), ReadOpts{Checks: true})
+
+	failed := withRollup(withSHA(openChange(repoA, 1), "b"), forge.RollupFail)
+	fake.SetChanges(repoA, []forge.Change{failed})
+	mustRead(t, c, forge.RepoOpen(repoA), maxAge(0))
+
+	wantEventTypes(t, ch, forge.EventHeadChanged)
+}
+
+func TestWatchChecksRewantedEmitsNoStaleEvent(t *testing.T) {
+	c, clk, fake := newTestCache(t)
+	k := forge.ChangeKey(repoA, 1)
+	fake.SetChanges(repoA, []forge.Change{withSHA(openChange(repoA, 1), "a")})
+	mustRead(t, c, k, ReadOpts{Checks: true})
+
+	lease := DefaultOptions().LeaseTTL
+	clk.Advance(lease / 2)
+	mustRead(t, c, k, maxAge(time.Hour))
+	clk.Advance(lease/2 + time.Second)
+	fake.SetChanges(repoA, []forge.Change{withSHA(openChange(repoA, 1), "b")})
+	mustRead(t, c, k, maxAge(0))
+
+	fake.SetChanges(repoA, []forge.Change{withRollup(withSHA(openChange(repoA, 1), "b"), forge.RollupFail)})
+	ch, _ := mustSubscribe(t, c, Filter{Repo: repoA})
+	mustRead(t, c, k, checksRead(0))
+	wantNoEvent(t, ch)
 }

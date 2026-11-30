@@ -3,11 +3,13 @@ package cache
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/noamsto/forged/forge"
+	"github.com/noamsto/forged/internal/forgetest"
 )
 
 func mustRead(t *testing.T, c *Cache, k forge.Key, o ReadOpts) Result {
@@ -418,5 +420,115 @@ func TestReadStaleListWithMissingMemberFetches(t *testing.T) {
 
 	if res := mustRead(t, c, k, ReadOpts{}); len(res.Changes) != 1 || res.Changes[0].Title != "new" {
 		t.Fatalf("result = %+v, want synchronous refetch", res.Changes)
+	}
+}
+
+func TestReadDormantNegativeFreshForReaderMaxAge(t *testing.T) {
+	c, clk, fake := newTestCache(t, withLease(time.Hour))
+	k := forge.ByBranch(repoA, "none")
+	for range DefaultOptions().DeadAfter {
+		mustRead(t, c, k, maxAge(0))
+	}
+	wantCalls(t, fake, "ByBranch", 3)
+
+	clk.Advance(20 * time.Second)
+	mustRead(t, c, k, ReadOpts{})
+	wantCalls(t, fake, "ByBranch", 3)
+
+	clk.Advance(31 * time.Second)
+	mustRead(t, c, k, ReadOpts{})
+	wantCalls(t, fake, "ByBranch", 4)
+}
+
+func checksRead(d time.Duration) ReadOpts { return ReadOpts{MaxAge: d, MaxAgeSet: true, Checks: true} }
+
+func wantOptions(t *testing.T, f *forgetest.Fake, want ...forge.FetchOptions) {
+	t.Helper()
+	if got := f.GetManyOptions(); !slices.Equal(got, want) {
+		t.Fatalf("GetMany options = %v, want %v", got, want)
+	}
+}
+
+func TestReadPlainFetchesLight(t *testing.T) {
+	c, _, fake := newTestCache(t)
+	fake.SetChanges(repoA, []forge.Change{openChange(repoA, 1)})
+
+	res := mustRead(t, c, forge.ChangeKey(repoA, 1), ReadOpts{})
+	wantOptions(t, fake, forge.FetchOptions{})
+	if !res.Changes[0].Checks.Omitted {
+		t.Fatalf("checks = %+v, want omitted", res.Changes[0].Checks)
+	}
+}
+
+func TestReadChecksFetchesChecksAndStaysFresh(t *testing.T) {
+	c, clk, fake := newTestCache(t)
+	fake.SetChanges(repoA, []forge.Change{openChange(repoA, 1)})
+	k := forge.ChangeKey(repoA, 1)
+
+	res := mustRead(t, c, k, ReadOpts{Checks: true})
+	wantOptions(t, fake, forge.FetchOptions{Checks: true})
+	if got := res.Changes[0].Checks.Rollup; got != forge.RollupPass {
+		t.Fatalf("rollup = %q, want pass", got)
+	}
+
+	clk.Advance(10 * time.Second)
+	res = mustRead(t, c, k, ReadOpts{})
+	wantCalls(t, fake, "GetMany", 1)
+	if got := res.Changes[0].Checks.Rollup; got != forge.RollupPass {
+		t.Fatalf("rollup after plain read = %q, want pass", got)
+	}
+}
+
+func TestReadChecksAfterLightRefetchesWithChecks(t *testing.T) {
+	c, clk, fake := newTestCache(t)
+	fake.SetChanges(repoA, []forge.Change{openChange(repoA, 1)})
+	k := forge.ChangeKey(repoA, 1)
+
+	mustRead(t, c, k, ReadOpts{})
+	clk.Advance(time.Second)
+	res := mustRead(t, c, k, ReadOpts{Checks: true})
+	wantOptions(t, fake, forge.FetchOptions{}, forge.FetchOptions{Checks: true})
+	if got := res.Changes[0].Checks.Rollup; got != forge.RollupPass {
+		t.Fatalf("rollup = %q, want pass", got)
+	}
+}
+
+func TestReadChecksFlightDoesNotJoinLight(t *testing.T) {
+	c, clk, fake := newTestCache(t)
+	fake.SetChanges(repoA, []forge.Change{openChange(repoA, 1)})
+	k := forge.ChangeKey(repoA, 1)
+	fake.Gate()
+	t.Cleanup(fake.Release)
+
+	plain := readAsync(c, k, ReadOpts{})
+	waitEntered(t, fake, "GetMany")
+	checks := readAsync(c, k, ReadOpts{Checks: true})
+	waitEntered(t, fake, "GetMany")
+	fake.Release()
+
+	if out := await(t, c, clk, plain); out.err != nil {
+		t.Fatalf("plain read: %v", out.err)
+	}
+	out := await(t, c, clk, checks)
+	if out.err != nil {
+		t.Fatalf("checks read: %v", out.err)
+	}
+	wantOptions(t, fake, forge.FetchOptions{}, forge.FetchOptions{Checks: true})
+	if got := out.res.Changes[0].Checks.Rollup; got != forge.RollupPass {
+		t.Fatalf("rollup = %q, want pass", got)
+	}
+}
+
+func TestStoreLightKeepsChecksSameSHA(t *testing.T) {
+	c, _, fake := newTestCache(t)
+	fake.SetChanges(repoA, []forge.Change{withSHA(openChange(repoA, 1), "a")})
+	k := forge.ChangeKey(repoA, 1)
+	mustRead(t, c, k, ReadOpts{Checks: true})
+
+	mustRead(t, c, forge.RepoOpen(repoA), maxAge(0))
+	wantCalls(t, fake, "ListOpen", 1)
+	res := mustRead(t, c, k, ReadOpts{})
+	if got := res.Changes[0].Checks; got.Omitted || got.Rollup != forge.RollupPass {
+		t.Fatalf("checks = %+v, want pass carried over", got)
 	}
 }

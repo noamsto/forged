@@ -12,6 +12,8 @@ import (
 	"github.com/noamsto/forged/forge"
 )
 
+const maxClassifyBody = 4 << 10
+
 // probeClient puts auth outside the conditional-request cache: GitHub varies
 // ETags on Authorization, so the cache must see the header to revalidate.
 func probeClient(base *http.Client, rt http.RoundTripper, tokens *tokenCache) *http.Client {
@@ -35,10 +37,10 @@ func (p *Provider) Probe(ctx context.Context, r forge.RepoRef) (forge.ProbeResul
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		if rl := rateLimitError(resp); rl != nil {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxClassifyBody))
+		if rl := rateLimitError(resp, body); rl != nil {
 			return forge.ProbeResult{}, rl
 		}
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrBody))
 		return forge.ProbeResult{}, fmt.Errorf("probe %s: %s: %s", r, resp.Status, truncate(body))
 	}
 	_, _ = io.Copy(io.Discard, resp.Body)

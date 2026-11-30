@@ -58,3 +58,8 @@ func withBranch(c forge.Change, ref string) forge.Change {
 	c.Head.Ref = ref
 	return c
 }
+
+func withSHA(c forge.Change, sha string) forge.Change {
+	c.Head.SHA = sha
+	return c
+}

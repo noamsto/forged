@@ -29,22 +29,35 @@ type ChangeEvent struct {
 	Review *Review   `json:"review,omitempty"`
 }
 
-// Diff returns the typed events that turn old into cur, in a fixed order.
-// Seq and At are left zero for the caller to stamp.
-func Diff(old, cur Change) []ChangeEvent {
+// DiffChecks returns the checks.* events that turn the old rollup and head SHA into cur.
+func DiffChecks(oldRollup Rollup, oldHeadSHA string, cur Change) []ChangeEvent {
 	var evs []ChangeEvent
-	emit := func(t EventType, o, n string) *ChangeEvent {
+	emit := func(t EventType, o, n string) {
 		evs = append(evs, ChangeEvent{Type: t, Repo: cur.Repo, Number: cur.Number, URL: cur.URL, Old: o, New: n})
-		return &evs[len(evs)-1]
 	}
 
-	oldRollup, curRollup := old.Checks.Rollup, cur.Checks.Rollup
+	curRollup := cur.Checks.Rollup
 	if oldRollup != RollupPending && curRollup == RollupPending {
 		emit(EventChecksStarted, string(oldRollup), string(RollupPending))
 	}
 	if (curRollup == RollupPass || curRollup == RollupFail) &&
-		(oldRollup != curRollup || old.Head.SHA != cur.Head.SHA) {
+		(oldRollup != curRollup || oldHeadSHA != cur.Head.SHA) {
 		emit(EventChecksCompleted, string(oldRollup), string(curRollup))
+	}
+	return evs
+}
+
+// Diff returns the typed events that turn old into cur, in a fixed order.
+// Seq and At are left zero for the caller to stamp.
+func Diff(old, cur Change) []ChangeEvent {
+	var evs []ChangeEvent
+	// Omitted checks mean the fetch did not select them, so an absent rollup is not a transition.
+	if !old.Checks.Omitted && !cur.Checks.Omitted {
+		evs = append(evs, DiffChecks(old.Checks.Rollup, old.Head.SHA, cur)...)
+	}
+	emit := func(t EventType, o, n string) *ChangeEvent {
+		evs = append(evs, ChangeEvent{Type: t, Repo: cur.Repo, Number: cur.Number, URL: cur.URL, Old: o, New: n})
+		return &evs[len(evs)-1]
 	}
 
 	type reviewKey struct {

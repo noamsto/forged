@@ -121,6 +121,8 @@ func servable(c forge.Change, fields []string) error {
 	switch {
 	case c.CreatedAt.IsZero() && slices.ContainsFunc(fields, func(f string) bool { return slices.Contains(addedFields, f) }):
 		return errors.New("daemon data predates the requested fields; restart forged")
+	case (has("statusCheckRollup") || has("checkRuns")) && c.Checks.Omitted:
+		return errors.New("checks were not fetched")
 	case has("statusCheckRollup") && c.Checks.Truncated:
 		return errors.New("check rollup is truncated")
 	case has("checkRuns") && c.Checks.Truncated:
@@ -154,6 +156,9 @@ func readOptions(req Request, env func(string) string) (client.ReadOptions, erro
 	o := client.ReadOptions{
 		Conversation: slices.ContainsFunc(req.Fields, func(f string) bool {
 			return f == "comments" || f == "reviews" || f == "reviewThreads"
+		}),
+		Checks: slices.ContainsFunc(req.Fields, func(f string) bool {
+			return f == "statusCheckRollup" || f == "checkRuns"
 		}),
 		MaxAge: req.MaxAge,
 	}

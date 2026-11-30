@@ -1,0 +1,26 @@
+direction: down
+
+tick: "schedule.go Tick → plan()"
+probe: "probe() (REST, conditional)"
+bybranch: "by-branch keys\n(merged / closed / no PR)" { class: warn }
+pollList: "pollList → ByBranch\nevery Changed probe (~2m)" { class: warn }
+pollChanges: "pollChanges → batcher.do"
+getmany: "github GetMany\nchunks of 50"
+fields: "changeFields\nstatusCheckRollup\ncontexts(first:100)" { class: warn }
+lists: "ListOpen / ByBranch / Search\nfull rollup per PR" { class: warn }
+pause: "notePause → paused[name]"
+classify: "rateLimitError()\nheaders only" { class: warn }
+status: "Stats.PausedUntil\nforged status"
+
+tick -> probe: "repo due (WarmInterval)"
+probe -> pollList: "Changed: refetch whole repo plan" { style.animated: true }
+bybranch -> pollList: "still leased"
+probe -> pollChanges: "Changed"
+pollChanges -> getmany { style.animated: true }
+getmany -> fields
+pollList -> lists { style.animated: true }
+lists -> fields
+getmany -> classify: "403/429"
+lists -> classify: "403/429"
+classify -> pause: "secondary 403, no Retry-After:\nnot a rate limit" { class: warn }
+pause -> status

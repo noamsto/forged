@@ -163,7 +163,7 @@ func TestSnapshotLoadedEntriesAreColdUntilRead(t *testing.T) {
 	c, clk, fake := newTestCache(t)
 	fake.SetChanges(repoA, []forge.Change{withRollup(openChange(repoA, 1), forge.RollupPending)})
 	k := forge.ChangeKey(repoA, 1)
-	mustRead(t, c, k, ReadOpts{})
+	mustRead(t, c, k, ReadOpts{Checks: true})
 	path := saveSnapshot(t, c)
 
 	c2 := newPeerCache(clk, fake)
@@ -175,7 +175,7 @@ func TestSnapshotLoadedEntriesAreColdUntilRead(t *testing.T) {
 	c2.Tick(context.Background())
 	wantCalls(t, fake, "GetMany", 1)
 
-	mustRead(t, c2, k, maxAge(10*time.Second))
+	mustRead(t, c2, k, checksRead(10*time.Second))
 	waitCalls(t, fake, "GetMany", 2)
 
 	clk.Advance(25 * time.Second)
@@ -216,7 +216,7 @@ func TestStatsCountsTiersKeysAndCalls(t *testing.T) {
 	})
 	fake.SetChanges(repoB, []forge.Change{openChange(repoB, 1)})
 
-	mustRead(t, c, forge.RepoOpen(repoA), ReadOpts{})
+	mustRead(t, c, forge.RepoOpen(repoA), ReadOpts{Checks: true})
 	mustRead(t, c, forge.ChangeKey(repoB, 1), ReadOpts{})
 
 	s := c.Stats()
@@ -227,8 +227,8 @@ func TestStatsCountsTiersKeysAndCalls(t *testing.T) {
 	if got := s.Calls[provKey+".ListOpen"]; got != 1 {
 		t.Fatalf("ListOpen calls = %d, want 1", got)
 	}
-	if got := s.Calls[provKey+".GetMany"]; got != 1 {
-		t.Fatalf("GetMany calls = %d, want 1", got)
+	if got := s.Calls[provKey+".GetMany"]; got != 2 {
+		t.Fatalf("GetMany calls = %d, want 2 (repo-open members with checks, B#1)", got)
 	}
 
 	clk.Advance(DefaultOptions().LeaseTTL + time.Second)
@@ -276,5 +276,68 @@ func TestStatsPausedUntil(t *testing.T) {
 	}
 	if got := c.Stats().PausedUntil[provKey]; !got.Equal(until) {
 		t.Fatalf("PausedUntil = %v, want %v", got, until)
+	}
+}
+
+func TestSnapshotLoadSetsChecksAt(t *testing.T) {
+	c, clk, fake := newTestCache(t)
+	fake.SetChanges(repoA, []forge.Change{openChange(repoA, 1)})
+	k := forge.ChangeKey(repoA, 1)
+	mustRead(t, c, k, ReadOpts{Checks: true})
+	path := saveSnapshot(t, c)
+
+	clk.Advance(20 * time.Second)
+	c2 := newPeerCache(clk, fake)
+	if err := c2.LoadSnapshot(path); err != nil {
+		t.Fatalf("LoadSnapshot: %v", err)
+	}
+	res := mustRead(t, c2, k, checksRead(time.Minute))
+	wantCalls(t, fake, "GetMany", 1)
+	if got := res.Changes[0].Checks.Rollup; got != forge.RollupPass {
+		t.Fatalf("rollup = %q, want pass", got)
+	}
+}
+
+func TestSnapshotLoadSeedsCheckEventBaseline(t *testing.T) {
+	c, clk, fake := newTestCache(t)
+	a := withSHA(openChange(repoA, 1), "a")
+	fake.SetChanges(repoA, []forge.Change{a})
+	k := forge.ChangeKey(repoA, 1)
+	mustRead(t, c, k, ReadOpts{Checks: true})
+	path := saveSnapshot(t, c)
+
+	c2 := newPeerCache(clk, fake)
+	if err := c2.LoadSnapshot(path); err != nil {
+		t.Fatalf("LoadSnapshot: %v", err)
+	}
+	ch, _ := mustSubscribe(t, c2, Filter{Repo: repoA, Types: checkTypes})
+	fake.SetChanges(repoA, []forge.Change{withRollup(a, forge.RollupFail)})
+	mustRead(t, c2, k, checksRead(0))
+	wantEventTypes(t, ch, forge.EventChecksCompleted)
+}
+
+func TestSnapshotNegativeEntrySeedsNoChecksBaseline(t *testing.T) {
+	for _, rollup := range []forge.Rollup{forge.RollupPass, forge.RollupFail} {
+		t.Run(string(rollup), func(t *testing.T) {
+			c, clk, fake := newTestCache(t)
+			k := forge.ChangeKey(repoA, 1)
+			if _, err := c.Read(context.Background(), k, ReadOpts{}); !errors.Is(err, forge.ErrNotFound) {
+				t.Fatalf("Read err = %v, want ErrNotFound", err)
+			}
+			path := saveSnapshot(t, c)
+
+			clk.Advance(time.Second)
+			c2 := newPeerCache(clk, fake)
+			if err := c2.LoadSnapshot(path); err != nil {
+				t.Fatalf("LoadSnapshot: %v", err)
+			}
+			ch, _ := mustSubscribe(t, c2, Filter{Repo: repoA, Types: checkTypes})
+			fake.SetChanges(repoA, []forge.Change{withRollup(openChange(repoA, 1), rollup)})
+			res := mustRead(t, c2, k, checksRead(0))
+			if got := res.Changes[0].Checks.Rollup; got != rollup {
+				t.Fatalf("rollup = %s, want %s", got, rollup)
+			}
+			wantNoEvent(t, ch)
+		})
 	}
 }

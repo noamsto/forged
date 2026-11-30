@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -21,6 +22,7 @@ const (
 	defaultGraphQLURL = "https://api.github.com/graphql"
 	defaultRESTURL    = "https://api.github.com"
 	maxBatch          = 50
+	maxChecksBatch    = 20
 	maxErrBody        = 200
 )
 
@@ -77,7 +79,7 @@ func New(o Options) *Provider {
 }
 
 func (p *Provider) Capabilities() forge.Capabilities {
-	return forge.Capabilities{Events: false, ConditionalRequests: true, MaxBatch: maxBatch}
+	return forge.Capabilities{Events: false, ConditionalRequests: true, MaxBatch: maxBatch, MaxChecksBatch: maxChecksBatch}
 }
 
 // tokenCache memoizes the token; both transports share one so a 401 refresh
@@ -175,7 +177,7 @@ func (p *Provider) post(ctx context.Context, query string, vars map[string]any) 
 		return out, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		if rl := rateLimitError(resp); rl != nil {
+		if rl := rateLimitError(resp, body); rl != nil {
 			return out, rl
 		}
 		return out, fmt.Errorf("graphql: %s: %s", resp.Status, truncate(body))
@@ -193,11 +195,29 @@ func (p *Provider) post(ctx context.Context, query string, vars map[string]any) 
 	return out, nil
 }
 
-func rateLimitError(resp *http.Response) *forge.RateLimitError {
-	if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusTooManyRequests {
+// rateLimitError classifies a non-200 response. GitHub signals secondary
+// limits with a 403 or 429 and a message, often without any rate-limit header.
+func rateLimitError(resp *http.Response, body []byte) *forge.RateLimitError {
+	limited := resp.StatusCode == http.StatusTooManyRequests ||
+		resp.StatusCode == http.StatusForbidden &&
+			(resp.Header.Get("X-RateLimit-Remaining") == "0" || secondaryLimit(body) || hasRetryAfter(resp.Header))
+	if !limited {
 		return nil
 	}
-	return headerRateLimit(resp.Header)
+	if rl := headerRateLimit(resp.Header); rl != nil {
+		return rl
+	}
+	return &forge.RateLimitError{RetryAfter: time.Now().Add(defaultRetryAfter)}
+}
+
+func secondaryLimit(body []byte) bool {
+	msg := strings.ToLower(string(body))
+	return strings.Contains(msg, "secondary rate limit") || strings.Contains(msg, "abuse")
+}
+
+func hasRetryAfter(h http.Header) bool {
+	_, err := strconv.Atoi(h.Get("Retry-After"))
+	return err == nil
 }
 
 func headerRateLimit(h http.Header) *forge.RateLimitError {
@@ -233,7 +253,7 @@ func firstError(errs []gqlError) error {
 
 func (p *Provider) Get(ctx context.Context, r forge.RepoRef, number int) (forge.Change, error) {
 	ref := forge.ChangeRef{Repo: r, Number: number}
-	got, err := p.GetMany(ctx, []forge.ChangeRef{ref})
+	got, err := p.GetMany(ctx, []forge.ChangeRef{ref}, forge.FetchOptions{Checks: true})
 	if err != nil {
 		return forge.Change{}, err
 	}

@@ -437,3 +437,43 @@ func TestListAgainstRealServer(t *testing.T) {
 		t.Fatalf("List = %+v, %v", got, err)
 	}
 }
+
+func TestChecksRequestParams(t *testing.T) {
+	var got captured
+	sock := serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got.mu.Lock()
+		got.path, got.query = r.URL.Path, r.URL.Query()
+		got.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"changes": []forge.Change{{Number: 7}}, "author": "me"})
+	}))
+	cl := client.New(sock)
+	ctx := context.Background()
+	checks := client.ReadOptions{Checks: true}
+	both := client.ReadOptions{Checks: true, Conversation: true}
+
+	for _, tc := range []struct {
+		name string
+		call func() error
+		want string
+	}{
+		{"list", func() error { _, err := cl.List(ctx, repo, client.ListQuery{Head: "b"}, checks); return err }, "checks"},
+		{"list conversation", func() error {
+			_, err := cl.List(ctx, repo, client.ListQuery{Head: "b"}, both)
+			if errors.Is(err, client.ErrStaleDaemon) {
+				return nil
+			}
+			return err
+		}, "conversation,checks"},
+		{"change", func() error { _, err := cl.Change(ctx, repo, 7, checks); return err }, "checks"},
+		{"search", func() error { _, err := cl.Search(ctx, "github.com", "q", 0, both); return err }, "checks"},
+		{"list open", func() error { _, err := cl.ListOpen(ctx, repo, checks); return err }, "checks"},
+		{"by branch", func() error { _, err := cl.ByBranch(ctx, repo, "b", checks); return err }, "checks"},
+	} {
+		if err := tc.call(); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if _, q := got.get(); q.Get("include") != tc.want {
+			t.Errorf("%s: include = %q, want %q", tc.name, q.Get("include"), tc.want)
+		}
+	}
+}

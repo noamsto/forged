@@ -56,6 +56,9 @@ type ReadOptions struct {
 	// Conversation attaches review threads, comments and reviews to each change
 	// returned by Change and List; the other reads ignore it.
 	Conversation bool
+	// Checks fetches check data (include=checks); without it changes nobody
+	// asked checks for carry checks.omitted.
+	Checks bool
 }
 
 // Status is the daemon's build version and cache statistics.
@@ -108,8 +111,15 @@ func (o ReadOptions) apply(q url.Values) {
 }
 
 func (o ReadOptions) applyInclude(q url.Values) {
+	var parts []string
 	if o.Conversation {
-		q.Set("include", "conversation")
+		parts = append(parts, "conversation")
+	}
+	if o.Checks {
+		parts = append(parts, "checks")
+	}
+	if len(parts) > 0 {
+		q.Set("include", strings.Join(parts, ","))
 	}
 }
 
@@ -241,6 +251,7 @@ func (c *Client) Search(ctx context.Context, forgeName, q string, limit int, o R
 
 func (c *Client) list(ctx context.Context, path string, q url.Values, o ReadOptions) ([]forge.Change, error) {
 	o.apply(q)
+	ReadOptions{Checks: o.Checks}.applyInclude(q)
 	var r changesResponse
 	if err := c.do(ctx, http.MethodGet, path, q, nil, &r); err != nil {
 		return nil, err

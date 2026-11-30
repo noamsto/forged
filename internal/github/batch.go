@@ -81,7 +81,7 @@ func buildBatchQuery(groups []repoGroup, fields string) (string, map[string]any)
 
 // GetMany resolves refs in as few requests as the chunk cap allows. Every ref
 // is present in the result; failures are per ref, so the error is always nil.
-func (p *Provider) GetMany(ctx context.Context, refs []forge.ChangeRef) (map[forge.ChangeRef]forge.Fetched, error) {
+func (p *Provider) GetMany(ctx context.Context, refs []forge.ChangeRef, o forge.FetchOptions) (map[forge.ChangeRef]forge.Fetched, error) {
 	out := make(map[forge.ChangeRef]forge.Fetched, len(refs))
 	valid := make([]forge.ChangeRef, 0, len(refs))
 	for _, r := range refs {
@@ -91,8 +91,12 @@ func (p *Provider) GetMany(ctx context.Context, refs []forge.ChangeRef) (map[for
 		}
 		valid = append(valid, r)
 	}
-	for _, chunk := range chunkRefs(valid, maxBatch) {
-		p.fetchChunk(ctx, chunk, changeFields, func(ref forge.ChangeRef, raw json.RawMessage, err error) {
+	fields, size, mapOne := lightFields, maxBatch, mapLightChange
+	if o.Checks {
+		fields, size, mapOne = changeFields, maxChecksBatch, mapChange
+	}
+	for _, chunk := range chunkRefs(valid, size) {
+		p.fetchChunk(ctx, chunk, fields, func(ref forge.ChangeRef, raw json.RawMessage, err error) {
 			if err != nil {
 				out[ref] = forge.Fetched{Err: err}
 				return
@@ -102,7 +106,7 @@ func (p *Provider) GetMany(ctx context.Context, refs []forge.ChangeRef) (map[for
 				out[ref] = forge.Fetched{Err: fmt.Errorf("graphql: parse %s#%d: %w", ref.Repo, ref.Number, err)}
 				return
 			}
-			out[ref] = forge.Fetched{Change: mapChange(ref.Repo, w)}
+			out[ref] = forge.Fetched{Change: mapOne(ref.Repo, w)}
 		})
 	}
 	return out, nil

@@ -83,12 +83,14 @@ start, so the first start after an upgrade begins empty. The conversation
 | Negative result (not found, empty branch lookup) | max-age capped at 15s |
 | Terminal change (merged or closed) | max-age at least 1h; refreshed every 1h |
 | Lease | A read leases an entry for 10m; unleased entries stop being refreshed |
-| Hot (open, leased, checks pending or mergeable unknown, focused, or invalidated within 5m) | Refetched every 25s; all due hot changes share one batched call |
+| Hot (open, leased, checks pending while checks are wanted or mergeable unknown, focused, or invalidated within 5m) | Refetched every 25s; all due hot changes share one batched call |
 | Warm (other leased entries) | Repo probed every 2m with a conditional request; refetched only if it changed |
 | Warm hard refresh | Refetched in full at least every 10m, covering state the probe cannot see |
+| Quiet back-off | Per key: while refetches find nothing changed, the warm interval doubles from 2m (4m, 8m) up to the 10m ceiling; a change resets it |
+| Dormant by-branch key | A branch lookup whose changes are all merged or closed, or that came back empty 3 times in a row, is not polled. A read after its lease lapsed, a `focus=1` read or `invalidate` re-heats it. A dormant empty answer is fresh for the reader's max-age, not the 15s negative cap |
 | Cold (unleased) | Not polled; evicted after 1h without a read |
-| Search queries | No probe; refetched every 2m while leased |
-| Rate limit | The provider is paused until its retry time; reads return the error, polling stops |
+| Search queries | No probe; refetched every 2m while leased, subject to the quiet back-off |
+| Rate limit | Any 429, or a 403 with `X-RateLimit-Remaining: 0`, a numeric `Retry-After` or a secondary-limit or abuse message, pauses the provider until `Retry-After`, else `X-RateLimit-Reset` (only when remaining is 0), else 1m; reads return the error, polling stops. `forged status` shows the end time as `stats.PausedUntil` |
 | Failed poll | Exponential backoff, up to 10m |
 
 Caveats and controls:
@@ -118,7 +120,7 @@ JSON over the unix socket. `repo` is `host/owner/name`, for example
 | --- | --- | --- |
 | `GET /v1/changes` | `repo`; optional `head` (branch), `author`, `state`, `limit`, `include` | Open changes of the repo, or the changes of that branch, filtered |
 | `GET /v1/change` | `repo`, `number` (1 to 2147483647); optional `include` | One change |
-| `GET /v1/search` | `forge`, `q`; optional `limit` (default 30, 1..100) | Changes matching a forge search query |
+| `GET /v1/search` | `forge`, `q`; optional `limit` (default 30, 1..100), `include=checks` | Changes matching a forge search query |
 | `POST /v1/invalidate` | JSON body `{"key": <forge.Key>}`; the key is validated (kind, repo, number range, branch, query, limit) | `{}` after the refetch |
 | `GET /v1/status` | none | `{"version", "stats"}` |
 | `GET /v1/watch` | `repo`; optional `number` (omit for the whole repo), `types` (comma-separated event types), `since` (sequence number) | Newline-delimited JSON stream of change events (no state snapshot) |
@@ -146,9 +148,15 @@ such as `1m`, or integer seconds) and `focus=1`. They answer
   `reviews` and `threadsTruncated`, `commentsTruncated`, `reviewsTruncated`
   flags) to each change. It is capped at 50 changes per response (400 when the
   selection is larger, so combine it with `limit`). `GET /v1/change` takes it
-  too. `include` is a comma list of which only `conversation` exists; any other
-  value is 400, and `GET /v1/search` rejects `include` with 400. A provider
-  without conversations answers 501.
+  too. A provider without conversations answers 501.
+- `include=checks` fetches the check rollup. `include` is a comma list of
+  `conversation` and `checks` (`include=conversation,checks`); any other value
+  is 400. `GET /v1/change`, `/v1/changes` and `/v1/search` take `checks`;
+  search rejects `conversation` with 400. Lists never select check rollups:
+  the daemon fetches them through batched single-change reads capped at 20 per
+  call. A change nobody asked checks for carries `"checks": {"omitted": true}`
+  with an empty rollup, so `checks.omitted: true` means "not fetched", not
+  "no checks". An older daemon answers 400 to `include=checks`.
 
 Changes also carry `createdAt`, `base.sha`, `mergeCommit`, `closingIssues`
 (with `closingIssuesTruncated`), reviews with `id`, `authorAssociation` and
@@ -213,6 +221,9 @@ the real `gh` unchanged (it replaces the process via exec), so you can alias
 fetches lazily only for reads that ask for these fields (see Freshness). In
 `pr list` they work for at most 50 PRs (the daemon answers 400 above that, so the
 call falls back to `gh`).
+`statusCheckRollup` and `checkRuns` make the shim send `include=checks`; other
+fields never do. When the answer still has `checks.omitted` (or the daemon is too
+old and answers 400), the call falls back to `gh`.
 `--author @me` is the user of the daemon's token, which can differ from the user
 `gh` is logged in as.
 
@@ -352,7 +363,10 @@ checkout = "~/git/me/app"
 
 `--config PATH`, default `$XDG_CONFIG_HOME/forged/hooks.toml`, else
 `~/.config/forged/hooks.toml`. Unknown keys are rejected. The runner needs a
-running daemon (socket activation starts it).
+running daemon (socket activation starts it). The runner subscribes to the
+event types its rules use, and asks the daemon for checks when handling a
+`checks.*` event and whenever a command rule runs (it receives the whole change);
+builtin-only events stay light.
 
 Top level: `viewer`, the login "my PRs" means. Default: `gh api user --jq .login`,
 resolved at start (an error if a rule needs it and it cannot be resolved).
@@ -534,7 +548,10 @@ if errors.Is(err, client.ErrUnavailable) {
 above. `ErrNotFound` means 404; other non-2xx responses are `*APIError`.
 
 `List(ctx, repo, client.ListQuery{Head, Author, State, Limit}, opts)` maps to
-`/v1/changes`. `ReadOptions.Conversation` sets `include=conversation` on `Change`
+`/v1/changes`. `ReadOptions.Checks` sets `include=checks` on `Change`, `List`,
+`ListOpen`, `ByBranch` and `Search`; without it a change nobody asked checks for
+has `Checks.Omitted` true and an empty rollup (a change someone else wants
+checks for still carries them). `ReadOptions.Conversation` sets `include=conversation` on `Change`
 and `List` and fills `Change.Conversation` (review threads, comments, all
 reviews); other reads ignore it. `List` re-checks the answer: it applies `State`
 and `Limit` itself, and returns `ErrStaleDaemon` when the daemon ignored

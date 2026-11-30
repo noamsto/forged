@@ -129,7 +129,7 @@ func TestGetManyBatchesRepoGroupsIntoOnePost(t *testing.T) {
 	p, fake := newProvider(t, serveFixture("batch_two_repos.json", t))
 	refs := []forge.ChangeRef{{Repo: alpha, Number: 5}, {Repo: alpha, Number: 6}, {Repo: beta, Number: 1}}
 
-	got, err := p.GetMany(context.Background(), refs)
+	got, err := p.GetMany(context.Background(), refs, forge.FetchOptions{Checks: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +169,7 @@ func TestGetManyBatchesRepoGroupsIntoOnePost(t *testing.T) {
 
 func TestGetManyChunksAtMaxBatch(t *testing.T) {
 	p, fake := newProvider(t, aliasedResponse)
-	if got := p.Capabilities(); got != (forge.Capabilities{Events: false, ConditionalRequests: true, MaxBatch: 50}) {
+	if got := p.Capabilities(); got != (forge.Capabilities{Events: false, ConditionalRequests: true, MaxBatch: 50, MaxChecksBatch: 20}) {
 		t.Fatalf("Capabilities = %+v", got)
 	}
 	var refs []forge.ChangeRef
@@ -177,7 +177,7 @@ func TestGetManyChunksAtMaxBatch(t *testing.T) {
 		refs = append(refs, forge.ChangeRef{Repo: alpha, Number: n})
 	}
 
-	got, err := p.GetMany(context.Background(), refs)
+	got, err := p.GetMany(context.Background(), refs, forge.FetchOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,10 +205,106 @@ func TestGetManyChunksAtMaxBatch(t *testing.T) {
 	}
 }
 
+func TestGetManyChecksChunksAtMaxChecksBatch(t *testing.T) {
+	p, fake := newProvider(t, aliasedResponse)
+	var refs []forge.ChangeRef
+	for n := 1; n <= 45; n++ {
+		refs = append(refs, forge.ChangeRef{Repo: alpha, Number: n})
+	}
+
+	got, err := p.GetMany(context.Background(), refs, forge.FetchOptions{Checks: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	posts := fake.posts()
+	if len(posts) != 3 {
+		t.Fatalf("POSTs = %d, want 3", len(posts))
+	}
+	for _, post := range posts {
+		if n := len(prAlias.FindAllString(post.Query, -1)); n > 20 {
+			t.Errorf("chunk has %d selections, want <= 20", n)
+		}
+		if !strings.Contains(post.Query, "statusCheckRollup") {
+			t.Errorf("checks chunk lacks statusCheckRollup:\n%s", post.Query)
+		}
+	}
+	for _, ref := range refs {
+		if f := got[ref]; f.Err != nil || f.Change.Checks.Omitted {
+			t.Errorf("%v: got %+v", ref, f)
+		}
+	}
+}
+
+func TestGetManyLightOmitsRollup(t *testing.T) {
+	p, fake := newProvider(t, aliasedResponse)
+	var refs []forge.ChangeRef
+	for n := 1; n <= 45; n++ {
+		refs = append(refs, forge.ChangeRef{Repo: alpha, Number: n})
+	}
+
+	got, err := p.GetMany(context.Background(), refs, forge.FetchOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	posts := fake.posts()
+	if len(posts) != 1 {
+		t.Fatalf("POSTs = %d, want 1", len(posts))
+	}
+	for _, bad := range []string{"statusCheckRollup", "commits(last:1)"} {
+		if strings.Contains(posts[0].Query, bad) {
+			t.Errorf("light query contains %q", bad)
+		}
+	}
+	for _, ref := range refs {
+		if f := got[ref]; f.Err != nil || !reflect.DeepEqual(f.Change.Checks, forge.Checks{Omitted: true}) {
+			t.Errorf("%v: got %+v", ref, f)
+		}
+	}
+}
+
+func TestListQueriesSelectNoRollup(t *testing.T) {
+	serve := func(name string) func(http.ResponseWriter, gqlRequest, int) { return serveFixture(name, t) }
+	cases := []struct {
+		name string
+		file string
+		call func(p *Provider) ([]forge.Change, error)
+	}{
+		{"ListOpen", "list_page2.json", func(p *Provider) ([]forge.Change, error) { return p.ListOpen(context.Background(), alpha) }},
+		{"ByBranch", "bybranch.json", func(p *Provider) ([]forge.Change, error) {
+			return p.ByBranch(context.Background(), alpha, "feat/x")
+		}},
+		{"Search", "search.json", func(p *Provider) ([]forge.Change, error) { return p.Search(context.Background(), "q", 10) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p, fake := newProvider(t, serve(tc.file))
+			got, err := tc.call(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) == 0 {
+				t.Fatal("no changes")
+			}
+			for _, post := range fake.posts() {
+				if strings.Contains(post.Query, "statusCheckRollup") {
+					t.Errorf("query selects statusCheckRollup:\n%s", post.Query)
+				}
+			}
+			for _, c := range got {
+				if !c.Checks.Omitted {
+					t.Errorf("#%d Checks = %+v, want Omitted", c.Number, c.Checks)
+				}
+			}
+		})
+	}
+}
+
 func TestMapChange(t *testing.T) {
 	p, _ := newProvider(t, serveFixture("batch_two_repos.json", t))
 	refs := []forge.ChangeRef{{Repo: alpha, Number: 5}, {Repo: alpha, Number: 6}, {Repo: beta, Number: 1}}
-	got, err := p.GetMany(context.Background(), refs)
+	got, err := p.GetMany(context.Background(), refs, forge.FetchOptions{Checks: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -441,7 +537,7 @@ func TestGetManyPerRefOutcomes(t *testing.T) {
 	p, _ := newProvider(t, func(w http.ResponseWriter, _ gqlRequest, _ int) { _, _ = w.Write([]byte(resp)) })
 	refs := []forge.ChangeRef{{Repo: alpha, Number: 5}, {Repo: alpha, Number: 7}, {Repo: beta, Number: 1}}
 
-	got, err := p.GetMany(context.Background(), refs)
+	got, err := p.GetMany(context.Background(), refs, forge.FetchOptions{Checks: true})
 	if err != nil {
 		t.Fatalf("top-level err = %v, want nil", err)
 	}
@@ -463,7 +559,7 @@ func TestGetManyHTTPFailureFailsChunkRefs(t *testing.T) {
 	})
 	refs := []forge.ChangeRef{{Repo: alpha, Number: 5}, {Repo: beta, Number: 1}}
 
-	got, err := p.GetMany(context.Background(), refs)
+	got, err := p.GetMany(context.Background(), refs, forge.FetchOptions{Checks: true})
 	if err != nil {
 		t.Fatalf("top-level err = %v, want nil", err)
 	}
@@ -541,7 +637,7 @@ func TestListOpenPaginates(t *testing.T) {
 	if want := []int{12, 9, 3, 1}; !slices.Equal(numbers, want) {
 		t.Errorf("numbers = %v, want %v", numbers, want)
 	}
-	if got[0].Checks.Rollup != forge.RollupPass || got[0].ReviewDecision != forge.ReviewRequired {
+	if !got[0].Checks.Omitted || got[0].ReviewDecision != forge.ReviewRequired {
 		t.Errorf("first change = %+v", got[0])
 	}
 }
@@ -736,7 +832,7 @@ func TestGetManyPartialErrorsFailRefs(t *testing.T) {
 	p, _ := newProvider(t, func(w http.ResponseWriter, _ gqlRequest, _ int) { _, _ = w.Write([]byte(resp)) })
 	refs := []forge.ChangeRef{{Repo: alpha, Number: 9}, {Repo: alpha, Number: 5}}
 
-	got, err := p.GetMany(context.Background(), refs)
+	got, err := p.GetMany(context.Background(), refs, forge.FetchOptions{Checks: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -788,7 +884,7 @@ func TestGraphQLRateLimitOnHTTP200(t *testing.T) {
 	var rl *forge.RateLimitError
 
 	ref := forge.ChangeRef{Repo: alpha, Number: 5}
-	got, err := p.GetMany(context.Background(), []forge.ChangeRef{ref})
+	got, err := p.GetMany(context.Background(), []forge.ChangeRef{ref}, forge.FetchOptions{Checks: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -804,7 +900,7 @@ func TestGetManySkipsInvalidNumbers(t *testing.T) {
 	p, fake := newProvider(t, aliasedResponse)
 	refs := []forge.ChangeRef{{Repo: alpha, Number: 5}, {Repo: alpha, Number: -1}, {Repo: alpha, Number: 1 << 40}}
 
-	got, err := p.GetMany(context.Background(), refs)
+	got, err := p.GetMany(context.Background(), refs, forge.FetchOptions{Checks: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -837,5 +933,56 @@ func TestSearchClampsLimit(t *testing.T) {
 func TestNewDefaultClientHasTimeout(t *testing.T) {
 	if got := New(Options{}).client.Timeout; got != 30*time.Second {
 		t.Errorf("default client Timeout = %v, want 30s", got)
+	}
+}
+
+func TestRateLimitShapes(t *testing.T) {
+	const secondary = `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`
+	tests := []struct {
+		name    string
+		status  int
+		headers map[string]string
+		body    string
+		want    time.Duration // 0: not a rate limit
+	}{
+		{"403 secondary no headers", http.StatusForbidden, nil, secondary, time.Minute},
+		{"429 secondary no headers", http.StatusTooManyRequests, nil, secondary, time.Minute},
+		{"403 secondary with Retry-After", http.StatusForbidden, map[string]string{"Retry-After": "90"}, secondary, 90 * time.Second},
+		{"403 abuse detection", http.StatusForbidden, nil, `{"message":"You have triggered an abuse detection mechanism."}`, time.Minute},
+		{"403 Retry-After with headroom", http.StatusForbidden, map[string]string{"Retry-After": "30", "X-RateLimit-Remaining": "4999"}, `{"message":"forbidden"}`, 30 * time.Second},
+		{"403 permission", http.StatusForbidden, map[string]string{"X-RateLimit-Remaining": "4999"}, `{"message":"Resource not accessible"}`, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p, _ := newProvider(t, func(w http.ResponseWriter, _ gqlRequest, _ int) {
+				for k, v := range tt.headers {
+					w.Header().Set(k, v)
+				}
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+			})
+
+			before := time.Now()
+			_, err := p.Get(context.Background(), alpha, 5)
+			after := time.Now()
+
+			var rl *forge.RateLimitError
+			isRL := errors.As(err, &rl)
+			if tt.want == 0 {
+				if isRL {
+					t.Fatalf("err = %v, want a plain error", err)
+				}
+				if err == nil || !strings.Contains(err.Error(), "403") {
+					t.Fatalf("err = %v, want it to contain 403", err)
+				}
+				return
+			}
+			if !isRL {
+				t.Fatalf("err = %v, want *forge.RateLimitError", err)
+			}
+			if rl.RetryAfter.Before(before.Add(tt.want)) || rl.RetryAfter.After(after.Add(tt.want)) {
+				t.Errorf("RetryAfter = %v, want now+%v (now in [%v, %v])", rl.RetryAfter, tt.want, before, after)
+			}
+		})
 	}
 }

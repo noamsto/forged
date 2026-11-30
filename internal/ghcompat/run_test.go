@@ -453,3 +453,31 @@ func setConversation(t *testing.T, fake *forgetest.Fake, c forge.Change) {
 	}
 	fake.SetConversation(forge.ChangeRef{Repo: c.Repo, Number: c.Number}, *c.Conversation)
 }
+
+func TestReadOptionsChecksForRollupFields(t *testing.T) {
+	for _, tc := range []struct {
+		fields []string
+		want   bool
+	}{
+		{[]string{"number", "statusCheckRollup"}, true},
+		{[]string{"checkRuns"}, true},
+		{[]string{"number", "title"}, false},
+	} {
+		o, err := readOptions(Request{Fields: tc.fields}, func(string) string { return "" })
+		if err != nil || o.Checks != tc.want {
+			t.Errorf("readOptions(%v).Checks = %v, %v; want %v", tc.fields, o.Checks, err, tc.want)
+		}
+	}
+}
+
+func TestServableRefusesOmittedChecks(t *testing.T) {
+	c := forge.Change{CreatedAt: time.Now(), Checks: forge.Checks{Omitted: true}}
+	for _, f := range []string{"statusCheckRollup", "checkRuns"} {
+		if err := servable(c, []string{f}); err == nil || err.Error() != "checks were not fetched" {
+			t.Errorf("servable(%s) = %v", f, err)
+		}
+	}
+	if err := servable(c, []string{"title"}); err != nil {
+		t.Errorf("servable(title) = %v", err)
+	}
+}

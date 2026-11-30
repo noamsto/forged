@@ -2,6 +2,7 @@ package cache
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -134,8 +135,8 @@ type heldGetMany struct {
 	gmRelease chan struct{}
 }
 
-func (h heldGetMany) GetMany(ctx context.Context, refs []forge.ChangeRef) (map[forge.ChangeRef]forge.Fetched, error) {
-	got, err := h.Fake.GetMany(ctx, refs)
+func (h heldGetMany) GetMany(ctx context.Context, refs []forge.ChangeRef, o forge.FetchOptions) (map[forge.ChangeRef]forge.Fetched, error) {
+	got, err := h.Fake.GetMany(ctx, refs, o)
 	close(h.gmEntered)
 	<-h.gmRelease
 	return got, err
@@ -192,6 +193,139 @@ func TestInvalidateNotDroppedByEarlierStartedListFinishingFirst(t *testing.T) {
 		t.Fatalf("event = %+v, want state open→merged", ev)
 	}
 	wantNoEvent(t, ch)
+}
+
+func TestInvalidateReheatsDormantByBranch(t *testing.T) {
+	c, clk, fake, k := dormantBranch(t)
+	mustInvalidate(t, c, k)
+	n := fake.Calls("ByBranch")
+	ticksFor(c, clk, time.Minute, 10*time.Minute)
+	if got := fake.Calls("ByBranch"); got <= n {
+		t.Fatalf("ByBranch calls = %d, want more than %d after Invalidate", got, n)
+	}
+}
+
+func TestChecksFetchAdoptedPastLaterStartedLightList(t *testing.T) {
+	c, clk, fake, g := newGatedCache()
+	fake.SetChanges(repoA, []forge.Change{withRollup(openChange(repoA, 1), forge.RollupFail)})
+	k := forge.ChangeKey(repoA, 1)
+
+	type readResult struct {
+		res Result
+		err error
+	}
+	checksDone := make(chan readResult, 1)
+	held := g.hold(callChecks)
+	go func() {
+		res, err := c.Read(context.Background(), k, checksRead(0))
+		checksDone <- readResult{res, err}
+	}()
+	<-held.entered
+
+	clk.Advance(time.Second)
+	mustRead(t, c, forge.RepoOpen(repoA), maxAge(0))
+	close(held.release)
+	got := <-checksDone
+	if got.err != nil {
+		t.Fatalf("checks Read: %v", got.err)
+	}
+	if ch := got.res.Changes[0].Checks; ch.Omitted || ch.Rollup != forge.RollupFail {
+		t.Fatalf("checks = %+v, want the fetched fail rollup", ch)
+	}
+}
+
+// wantChecksFetch fails unless exactly one GetMany, with checks, ran since
+// the before-th call.
+func wantChecksFetch(t *testing.T, fake *forgetest.Fake, before int) {
+	t.Helper()
+	opts := fake.GetManyOptions()
+	if len(opts) != before+1 || !opts[before].Checks {
+		t.Fatalf("GetMany options since call %d = %v, want one checks fetch", before, opts[before:])
+	}
+}
+
+func TestInvalidateListRefetchesCarriedChecks(t *testing.T) {
+	k := forge.ChangeKey(repoA, 1)
+	branch := forge.ByBranch(repoA, "feat")
+	for _, tc := range []struct {
+		name       string
+		invalidate forge.Key
+		read       forge.Key
+	}{
+		{"repo-open then change", forge.RepoOpen(repoA), k},
+		{"repo-open then list", forge.RepoOpen(repoA), forge.RepoOpen(repoA)},
+		{"by-branch then change", branch, k},
+		{"by-branch then list", branch, branch},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, clk, fake := newTestCache(t)
+			pending := withRollup(withBranch(withSHA(openChange(repoA, 1), "a"), "feat"), forge.RollupPending)
+			fake.SetChanges(repoA, []forge.Change{pending})
+			mustRead(t, c, k, ReadOpts{Checks: true})
+			if tc.invalidate.Kind == forge.KindByBranch {
+				mustRead(t, c, tc.invalidate, ReadOpts{}) // Invalidate touches only the members a list holds
+			}
+
+			clk.Advance(time.Second)
+			fake.SetChanges(repoA, []forge.Change{withRollup(pending, forge.RollupFail)})
+			mustInvalidate(t, c, tc.invalidate)
+			before := fake.Calls("GetMany")
+
+			res := mustRead(t, c, tc.read, ReadOpts{Checks: true})
+			if ch := res.Changes[0].Checks; ch.Omitted || ch.Rollup != forge.RollupFail {
+				t.Fatalf("checks = %+v, want the refetched fail rollup", ch)
+			}
+			wantChecksFetch(t, fake, before)
+		})
+	}
+}
+
+func TestProbeUnchangedKeepsInvalidatedChecksStale(t *testing.T) {
+	c, clk, fake := newTestCache(t)
+	ch := withSHA(openChange(repoA, 1), "a")
+	fake.SetChanges(repoA, []forge.Change{ch})
+	fake.SetProbe(repoA, false)
+	k := forge.ChangeKey(repoA, 1)
+	list := forge.RepoOpen(repoA)
+	mustRead(t, c, k, ReadOpts{Checks: true})
+	mustRead(t, c, list, ReadOpts{})
+
+	fake.SetChanges(repoA, []forge.Change{withRollup(ch, forge.RollupFail)})
+	mustInvalidate(t, c, list)
+	clk.Advance(4 * time.Minute)                 // the list is quiet once
+	fake.SetError("GetMany", errors.New("boom")) // the tick's checks poll fails, the probe then revalidates
+	c.Tick(context.Background())
+	wantCalls(t, fake, "Probe", 1)
+	wantCalls(t, fake, "GetMany", 2)
+	fake.SetError("GetMany", nil)
+
+	res := mustRead(t, c, k, ReadOpts{Checks: true})
+	if got := res.Changes[0].Checks; got.Omitted || got.Rollup != forge.RollupFail {
+		t.Fatalf("checks = %+v, want the refetched fail rollup", got)
+	}
+	wantChecksFetch(t, fake, 2)
+}
+
+func TestInvalidateListRefetchesWantedChecksOnce(t *testing.T) {
+	for _, list := range []forge.Key{forge.RepoOpen(repoA), forge.ByBranch(repoA, "feat")} {
+		t.Run(list.String(), func(t *testing.T) {
+			c, clk, fake := newTestCache(t)
+			ch := withBranch(withSHA(openChange(repoA, 1), "a"), "feat")
+			fake.SetChanges(repoA, []forge.Change{ch})
+			fake.SetProbe(repoA, false)
+			mustRead(t, c, forge.ChangeKey(repoA, 1), ReadOpts{Checks: true})
+			mustRead(t, c, list, ReadOpts{})
+			ticksFor(c, clk, time.Second, 3*time.Minute)
+
+			probes, before := fake.Calls("Probe"), fake.Calls("GetMany")
+			mustInvalidate(t, c, list)
+			ticksFor(c, clk, time.Second, 5*time.Minute)
+			wantChecksFetch(t, fake, before)
+			if got := fake.Calls("Probe") - probes; got > 3 {
+				t.Fatalf("probes in the 5m after Invalidate = %d, want at most 3", got)
+			}
+		})
+	}
 }
 
 func TestInvalidateByBranchStalesConversationWithoutListRead(t *testing.T) {

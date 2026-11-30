@@ -21,14 +21,14 @@ const (
 
 const listQuery = `query($o:String!,$n:String!,$c:String){repository(owner:$o,name:$n){` +
 	`pullRequests(states:OPEN,first:50,after:$c,orderBy:{field:CREATED_AT,direction:DESC}){` +
-	`pageInfo{hasNextPage endCursor} nodes{` + changeFields + `}}}}`
+	`pageInfo{hasNextPage endCursor} nodes{` + lightFields + `}}}}`
 
 const byBranchQuery = `query($o:String!,$n:String!,$b:String!){repository(owner:$o,name:$n){` +
 	`pullRequests(headRefName:$b,first:100,states:[OPEN,CLOSED,MERGED],orderBy:{field:CREATED_AT,direction:DESC}){` +
-	`nodes{` + changeFields + `}}}}`
+	`nodes{` + lightFields + `}}}}`
 
 const searchQuery = `query($q:String!,$n:Int!){search(query:$q,type:ISSUE,first:$n){nodes{...on PullRequest{` +
-	changeFields + `}}}}`
+	lightFields + `}}}}`
 
 type pullRequests struct {
 	PageInfo struct {
@@ -67,7 +67,7 @@ func mapAll(repo forge.RepoRef, nodes []wirePR) ([]forge.Change, error) {
 		if w.Number == 0 {
 			return nil, errors.New("graphql: null pull request node")
 		}
-		changes = append(changes, mapChange(repo, w))
+		changes = append(changes, mapLightChange(repo, w))
 	}
 	return changes, nil
 }
@@ -143,7 +143,7 @@ func (p *Provider) Search(ctx context.Context, query string, limit int) ([]forge
 		if err != nil {
 			return nil, err
 		}
-		changes = append(changes, mapChange(repo, w))
+		changes = append(changes, mapLightChange(repo, w))
 	}
 	return changes, nil
 }

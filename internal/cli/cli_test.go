@@ -497,3 +497,30 @@ func TestWatchEndedWithoutEventsHint(t *testing.T) {
 		t.Errorf("stderr = %q, want resume from --since 7", &stderr)
 	}
 }
+
+func TestStatusShowsPausedUntil(t *testing.T) {
+	d := startDaemon(t)
+	until := time.Now().Add(time.Hour).Truncate(time.Second)
+	d.fake.SetError("GetMany", &forge.RateLimitError{RetryAfter: until})
+	repo := forge.RepoRef{Forge: "github", Host: "github.com", Owner: "o", Name: "r"}
+	if _, err := client.New(d.sock).Change(context.Background(), repo, 5, client.ReadOptions{}); err == nil {
+		t.Fatal("Change succeeded, want a rate-limit error")
+	}
+
+	var stdout, stderr bytes.Buffer
+	if got := run([]string{"status"}, &stdout, &stderr); got != 0 {
+		t.Fatalf("exit = %d; stderr: %s", got, &stderr)
+	}
+	var out struct {
+		Stats struct {
+			PausedUntil map[string]time.Time `json:"PausedUntil"`
+		} `json:"stats"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
+		t.Fatalf("stdout is not JSON: %v\n%s", err, &stdout)
+	}
+	if got := out.Stats.PausedUntil["github/github.com"]; !got.Equal(until) {
+		t.Fatalf("PausedUntil = %v, want %v\n%s", got, until, &stdout)
+	}
+	d.stop(t)
+}

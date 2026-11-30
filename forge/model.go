@@ -154,6 +154,7 @@ type Checks struct {
 	Rollup    Rollup     `json:"rollup"`
 	Runs      []CheckRun `json:"runs"`
 	Truncated bool       `json:"truncated"`
+	Omitted   bool       `json:"omitted,omitempty"` // fetch did not select checks; Rollup "" and Runs empty
 }
 
 type CheckRun struct {
