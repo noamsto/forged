@@ -193,3 +193,13 @@ func TestInvalidateNotDroppedByEarlierStartedListFinishingFirst(t *testing.T) {
 	}
 	wantNoEvent(t, ch)
 }
+
+func TestInvalidateReheatsDormantByBranch(t *testing.T) {
+	c, clk, fake, k := dormantBranch(t)
+	mustInvalidate(t, c, k)
+	n := fake.Calls("ByBranch")
+	ticksFor(c, clk, time.Minute, 10*time.Minute)
+	if got := fake.Calls("ByBranch"); got <= n {
+		t.Fatalf("ByBranch calls = %d, want more than %d after Invalidate", got, n)
+	}
+}

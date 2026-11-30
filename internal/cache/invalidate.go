@@ -37,6 +37,7 @@ func (c *Cache) Invalidate(ctx context.Context, k forge.Key) error {
 		}
 	case k.Kind == forge.KindByBranch:
 		if l := c.lists[k]; l != nil {
+			l.dormant, l.emptyStreak = false, 0
 			for _, ref := range l.refs {
 				if e := c.changes[forge.ChangeKey(ref.Repo, ref.Number)]; e != nil {
 					e.staleConv()

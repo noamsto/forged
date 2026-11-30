@@ -420,3 +420,20 @@ func TestReadStaleListWithMissingMemberFetches(t *testing.T) {
 		t.Fatalf("result = %+v, want synchronous refetch", res.Changes)
 	}
 }
+
+func TestReadDormantNegativeFreshForReaderMaxAge(t *testing.T) {
+	c, clk, fake := newTestCache(t, withLease(time.Hour))
+	k := forge.ByBranch(repoA, "none")
+	for range DefaultOptions().DeadAfter {
+		mustRead(t, c, k, maxAge(0))
+	}
+	wantCalls(t, fake, "ByBranch", 3)
+
+	clk.Advance(20 * time.Second)
+	mustRead(t, c, k, ReadOpts{})
+	wantCalls(t, fake, "ByBranch", 3)
+
+	clk.Advance(31 * time.Second)
+	mustRead(t, c, k, ReadOpts{})
+	wantCalls(t, fake, "ByBranch", 4)
+}

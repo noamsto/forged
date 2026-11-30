@@ -19,7 +19,10 @@ type Options struct {
 	BatchWindow   time.Duration
 	Tick          time.Duration
 	MaxBackoff    time.Duration
-	FetchTimeout  time.Duration // bounds each shared change fetch
+	// DeadAfter is the number of consecutive empty fetches after which a
+	// change-by-branch list goes dormant.
+	DeadAfter    int
+	FetchTimeout time.Duration // bounds each shared change fetch
 	// ListFetchTimeout bounds each shared list fetch, which may page through
 	// many sequential requests.
 	ListFetchTimeout time.Duration
@@ -41,6 +44,7 @@ func DefaultOptions() Options {
 		BatchWindow:      10 * time.Millisecond,
 		Tick:             time.Second,
 		MaxBackoff:       10 * time.Minute,
+		DeadAfter:        3,
 		FetchTimeout:     45 * time.Second,
 		ListFetchTimeout: 5 * time.Minute,
 		EventBuffer:      4096,

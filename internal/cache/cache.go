@@ -82,6 +82,10 @@ type listEntry struct {
 	wroteStart    time.Time
 	lastRead      time.Time
 	loadedAt      time.Time
+	// dormant: a by-branch list that cannot change on its own, so the
+	// scheduler leaves it alone until it is re-heated.
+	dormant     bool
+	emptyStreak int
 	poll
 	lastErr error
 }
@@ -275,7 +279,12 @@ func (c *Cache) provider(k forge.Key) (string, error) {
 func (c *Cache) touch(k forge.Key, focus bool) {
 	now := c.o.Clock.Now()
 	if k.IsList() {
-		c.listEntry(k).lastRead = now
+		e := c.listEntry(k)
+		lapsed := !c.leased(now, e.lastRead)
+		e.lastRead = now
+		if lapsed || focus {
+			e.dormant, e.emptyStreak = false, 0
+		}
 		return
 	}
 	e := c.changeEntry(k)
@@ -333,7 +342,7 @@ func (c *Cache) fresh(k forge.Key, maxAge time.Duration) bool {
 		if fetchedAt.IsZero() {
 			return false
 		}
-		if c.listNegative(k, e) {
+		if c.listNegative(k, e) && !e.dormant {
 			maxAge = min(maxAge, c.o.NegativeTTL)
 		}
 		return now.Sub(fetchedAt) < maxAge
@@ -519,7 +528,23 @@ func (c *Cache) fetchList(ctx context.Context, name string, k forge.Key) error {
 	e.refs = refs
 	e.listFetchedAt, e.fullAt, e.wroteStart = now, now, start
 	e.backoff, e.lastErr = 0, nil
+	if k.Kind == forge.KindByBranch {
+		c.decideDormancy(e, changes)
+	}
 	return nil
+}
+
+// decideDormancy updates e's dormancy from a by-branch result: all-terminal is
+// dormant at once, empty is dormant after DeadAfter in a row, any open change
+// clears it. Requires c.mu.
+func (c *Cache) decideDormancy(e *listEntry, changes []forge.Change) {
+	if len(changes) == 0 {
+		e.emptyStreak++
+		e.dormant = e.emptyStreak >= c.o.DeadAfter
+		return
+	}
+	terminal := !slices.ContainsFunc(changes, func(ch forge.Change) bool { return !ch.IsTerminal() })
+	e.dormant, e.emptyStreak = terminal, 0
 }
 
 // staleDropped zeroes fetchedAt of cached open changes of r that a fresh

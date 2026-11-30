@@ -46,7 +46,7 @@ func (c *Cache) leased(now, lastRead time.Time) bool { return now.Sub(lastRead) 
 func (c *Cache) leasedMembers(now time.Time) map[forge.ChangeRef]bool {
 	members := map[forge.ChangeRef]bool{}
 	for _, e := range c.lists {
-		if c.leased(now, e.lastRead) {
+		if c.leased(now, e.lastRead) && !e.dormant {
 			for _, ref := range e.refs {
 				members[ref] = true
 			}
@@ -156,7 +156,7 @@ func (c *Cache) plan(now time.Time) map[string]*tickPlan {
 	// Members of a list refetched this tick come back with it.
 	refetched := map[forge.ChangeRef]bool{}
 	for k, e := range c.lists {
-		if !c.leased(now, e.lastRead) && !c.watched(k) {
+		if e.dormant || !c.leased(now, e.lastRead) && !c.watched(k) {
 			continue
 		}
 		tp := planFor(k)

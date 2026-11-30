@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/noamsto/forged/forge"
+	"github.com/noamsto/forged/internal/clock"
 	"github.com/noamsto/forged/internal/forgetest"
 )
 
@@ -380,4 +381,142 @@ func TestSchedTerminalChangePolledAfterTerminalTTL(t *testing.T) {
 	wantCalls(t, fake, "GetMany", 1)
 	tick(c, clk, time.Second)
 	wantCalls(t, fake, "GetMany", 2)
+}
+
+func TestSchedProbeRateLimitPausesUntilRetryAfter(t *testing.T) {
+	c, clk, fake := newTestCache(t, withLease(time.Hour))
+	t0 := clk.Now()
+	fake.SetChanges(repoA, []forge.Change{withBranch(openChange(repoA, 1), "b1")})
+	mustRead(t, c, forge.RepoOpen(repoA), ReadOpts{})
+	mustRead(t, c, forge.ByBranch(repoA, "b1"), ReadOpts{})
+	fake.SetProbe(repoA, true)
+
+	clk.Advance(2 * time.Minute)
+	until := t0.Add(5 * time.Minute)
+	fake.SetError("Probe", &forge.RateLimitError{RetryAfter: until})
+	c.Tick(context.Background())
+	wantCalls(t, fake, "Probe", 1)
+	paused := totalCalls(fake)
+
+	for range 2 {
+		tick(c, clk, time.Minute)
+		if got := totalCalls(fake); got != paused {
+			t.Fatalf("calls at %v = %d, want %d while paused", clk.Now().Sub(t0), got, paused)
+		}
+	}
+	if got := c.Stats().PausedUntil[provKey]; !got.Equal(until) {
+		t.Fatalf("PausedUntil = %v, want %v", got, until)
+	}
+
+	fake.SetError("Probe", nil)
+	tick(c, clk, time.Minute)
+	tick(c, clk, time.Minute)
+	tick(c, clk, time.Minute)
+	wantCalls(t, fake, "Probe", 2)
+}
+
+func mergedOn(n int, branch string) forge.Change {
+	return withBranch(withState(openChange(repoA, n), forge.StateMerged), branch)
+}
+
+func TestSchedTerminalByBranchGoesDormant(t *testing.T) {
+	c, clk, fake := newTestCache(t, withLease(time.Hour))
+	fake.SetChanges(repoA, []forge.Change{
+		withBranch(openChange(repoA, 1), "b1"),
+		mergedOn(41, "m"),
+		withBranch(withState(openChange(repoA, 42), forge.StateClosed), "c"),
+	})
+	mustRead(t, c, forge.RepoOpen(repoA), ReadOpts{})
+	mustRead(t, c, forge.ByBranch(repoA, "m"), ReadOpts{})
+	mustRead(t, c, forge.ByBranch(repoA, "c"), ReadOpts{})
+	fake.SetProbe(repoA, true)
+
+	for range 5 {
+		tick(c, clk, 2*time.Minute)
+	}
+	wantCalls(t, fake, "ByBranch", 2)
+	if got := fake.Calls("ListOpen"); got <= 1 {
+		t.Fatalf("ListOpen calls = %d, want the repo-open list still polled", got)
+	}
+	if s := c.Stats(); s.Warm != 2 || s.Cold != 4 {
+		t.Fatalf("stats = %+v, want warm 2 cold 4", s)
+	}
+}
+
+func TestSchedEmptyByBranchDormantAfterDeadAfter(t *testing.T) {
+	c, clk, fake := newTestCache(t, withLease(time.Hour))
+	fake.SetChanges(repoA, []forge.Change{withBranch(openChange(repoA, 1), "b1")})
+	mustRead(t, c, forge.RepoOpen(repoA), ReadOpts{})
+	mustRead(t, c, forge.ByBranch(repoA, "none"), ReadOpts{})
+	fake.SetProbe(repoA, true)
+
+	for range 15 {
+		tick(c, clk, 2*time.Minute)
+	}
+	wantCalls(t, fake, "ByBranch", DefaultOptions().DeadAfter)
+}
+
+// dormantBranch reads an empty by-branch key alone and ticks until it has
+// gone dormant after DeadAfter fetches.
+func dormantBranch(t *testing.T, opts ...func(*Options)) (*Cache, *clock.Fake, *forgetest.Fake, forge.Key) {
+	t.Helper()
+	c, clk, fake := newTestCache(t, append([]func(*Options){withLease(time.Hour)}, opts...)...)
+	k := forge.ByBranch(repoA, "none")
+	mustRead(t, c, k, ReadOpts{})
+	fake.SetProbe(repoA, true)
+	for range 6 {
+		tick(c, clk, time.Minute)
+	}
+	wantCalls(t, fake, "ByBranch", DefaultOptions().DeadAfter)
+	return c, clk, fake, k
+}
+
+func ticksFor(c *Cache, clk *clock.Fake, step, total time.Duration) {
+	for range int(total / step) {
+		tick(c, clk, step)
+	}
+}
+
+func TestSchedDormantReheatsOnLapsedLeaseRead(t *testing.T) {
+	c, clk, fake := newTestCache(t)
+	k := forge.ByBranch(repoA, "none")
+	mustRead(t, c, k, ReadOpts{})
+	fake.SetProbe(repoA, true)
+
+	ticksFor(c, clk, time.Minute, 5*time.Minute)
+	mustRead(t, c, k, maxAge(time.Hour))
+	ticksFor(c, clk, time.Minute, 4*time.Minute)
+	wantCalls(t, fake, "ByBranch", 3)
+
+	clk.Advance(12 * time.Minute)
+	mustRead(t, c, k, ReadOpts{})
+	n := fake.Calls("ByBranch")
+	if n != 4 {
+		t.Fatalf("ByBranch calls = %d after lapsed read, want 4", n)
+	}
+	ticksFor(c, clk, time.Minute, 10*time.Minute)
+	if got := fake.Calls("ByBranch"); got <= n {
+		t.Fatalf("ByBranch calls = %d, want more than %d after re-heat", got, n)
+	}
+}
+
+func TestSchedDormantReheatsOnFocusRead(t *testing.T) {
+	c, clk, fake, k := dormantBranch(t)
+	mustRead(t, c, k, ReadOpts{Focus: true, MaxAge: time.Hour, MaxAgeSet: true})
+	n := fake.Calls("ByBranch")
+	ticksFor(c, clk, time.Minute, 10*time.Minute)
+	if got := fake.Calls("ByBranch"); got <= n {
+		t.Fatalf("ByBranch calls = %d, want more than %d after focus read", got, n)
+	}
+}
+
+func TestSchedDormantClearsWhenOpenPRAppears(t *testing.T) {
+	c, clk, fake, k := dormantBranch(t)
+	fake.SetChanges(repoA, []forge.Change{withBranch(openChange(repoA, 2), "none")})
+	mustRead(t, c, k, maxAge(0))
+	n := fake.Calls("ByBranch")
+	ticksFor(c, clk, time.Minute, 10*time.Minute)
+	if got := fake.Calls("ByBranch"); got <= n {
+		t.Fatalf("ByBranch calls = %d, want more than %d once a PR is open", got, n)
+	}
 }

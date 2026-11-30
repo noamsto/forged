@@ -53,7 +53,7 @@ func (c *Cache) Stats() Stats {
 		}
 	}
 	for _, e := range c.lists {
-		if c.leased(now, e.lastRead) {
+		if c.leased(now, e.lastRead) && !e.dormant {
 			s.Warm++
 		} else {
 			s.Cold++
