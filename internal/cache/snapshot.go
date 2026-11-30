@@ -26,6 +26,11 @@ type snapChange struct {
 	Value     forge.Change `json:"value"`
 	OK        bool         `json:"ok"`
 	FetchedAt time.Time    `json:"fetchedAt"`
+	// The check-event baseline outlives the stored checks: an invalidated change
+	// saves its checks omitted, yet its next fetch still diffs against this.
+	BaseRollup forge.Rollup `json:"baseRollup,omitzero"`
+	BaseSHA    string       `json:"baseSHA,omitzero"`
+	HasBase    bool         `json:"hasBase,omitzero"`
 }
 
 type snapList struct {
@@ -47,7 +52,10 @@ func (c *Cache) SaveSnapshot(path string) error {
 			// A load takes present checks as fetched at FetchedAt; these are not to be served.
 			v.Checks = forge.Checks{Omitted: true}
 		}
-		snap.Changes = append(snap.Changes, snapChange{Key: k, Value: v, OK: e.ok, FetchedAt: e.fetchedAt})
+		snap.Changes = append(snap.Changes, snapChange{
+			Key: k, Value: v, OK: e.ok, FetchedAt: e.fetchedAt,
+			BaseRollup: e.baseRollup, BaseSHA: e.baseSHA, HasBase: e.hasBase,
+		})
 	}
 	for k, e := range c.lists {
 		if !e.listFetchedAt.IsZero() {
@@ -105,6 +113,8 @@ func (c *Cache) LoadSnapshot(path string) error {
 			if sc.OK && !sc.Value.Checks.Omitted {
 				e.checksAt, e.checksFullAt = sc.FetchedAt, sc.FetchedAt
 				e.baseRollup, e.baseSHA, e.hasBase = sc.Value.Checks.Rollup, sc.Value.Head.SHA, true
+			} else if sc.HasBase {
+				e.baseRollup, e.baseSHA, e.hasBase = sc.BaseRollup, sc.BaseSHA, true
 			}
 			c.changes[sc.Key] = e
 		}
