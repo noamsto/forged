@@ -74,7 +74,7 @@ type listQuery struct {
 	state        string
 	limit        int
 	selects      bool // state or limit was given
-	conversation bool
+	include
 }
 
 func parseListQuery(q url.Values) (listQuery, error) {
@@ -101,23 +101,31 @@ func parseListQuery(q url.Values) (listQuery, error) {
 		lq.limit, lq.selects = n, true
 	}
 	var err error
-	lq.conversation, err = includeParam(q)
+	lq.include, err = includeParam(q)
 	return lq, err
 }
 
-// includeParam reports whether include asks for the conversation. It is a
-// comma list of which only "conversation" is defined.
-func includeParam(q url.Values) (bool, error) {
+// include is the parsed include parameter.
+type include struct{ conversation, checks bool }
+
+// includeParam parses include, a comma list of "conversation" and "checks".
+func includeParam(q url.Values) (include, error) {
+	var inc include
 	v := q.Get("include")
 	if v == "" {
-		return false, nil
+		return inc, nil
 	}
 	for part := range strings.SplitSeq(v, ",") {
-		if part != "conversation" {
-			return false, badf("invalid include %q", part)
+		switch part {
+		case "conversation":
+			inc.conversation = true
+		case "checks":
+			inc.checks = true
+		default:
+			return include{}, badf("invalid include %q", part)
 		}
 	}
-	return true, nil
+	return inc, nil
 }
 
 func (s *server) changes(w http.ResponseWriter, r *http.Request) {
@@ -137,6 +145,7 @@ func (s *server) changes(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	opts.Checks = lq.checks
 	k := forge.RepoOpen(repo)
 	if lq.head != "" {
 		k = forge.ByBranch(repo, lq.head)
@@ -219,12 +228,12 @@ func (s *server) change(w http.ResponseWriter, r *http.Request) {
 		writeError(w, badf("invalid number %q", q.Get("number")))
 		return
 	}
-	conversation, err := includeParam(q)
+	inc, err := includeParam(q)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	s.read(w, r, forge.ChangeKey(repo, n), conversation)
+	s.read(w, r, forge.ChangeKey(repo, n), inc)
 }
 
 func (s *server) search(w http.ResponseWriter, r *http.Request) {
@@ -234,34 +243,39 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 		writeError(w, badf("forge and q are required"))
 		return
 	}
-	if q.Has("include") {
-		writeError(w, badf("include is not supported on search"))
+	inc, err := includeParam(q)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if inc.conversation {
+		writeError(w, badf("include=conversation is not supported on search"))
 		return
 	}
 	limit := defaultSearchLimit
 	if v := q.Get("limit"); v != "" {
-		var err error
 		if limit, err = strconv.Atoi(v); err != nil || !validLimit(limit) {
 			writeError(w, badf("invalid limit %q", v))
 			return
 		}
 	}
-	s.read(w, r, forge.Query(fg, query, limit), false)
+	s.read(w, r, forge.Query(fg, query, limit), inc)
 }
 
-func (s *server) read(w http.ResponseWriter, r *http.Request, k forge.Key, conversation bool) {
+func (s *server) read(w http.ResponseWriter, r *http.Request, k forge.Key, inc include) {
 	opts, err := readOpts(r.URL.Query())
 	if err != nil {
 		writeError(w, err)
 		return
 	}
+	opts.Checks = inc.checks
 	res, err := s.c.Read(r.Context(), k, opts)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
 	changes := res.Changes
-	if conversation {
+	if inc.conversation {
 		if changes, err = s.withConversations(r.Context(), changes, opts); err != nil {
 			writeError(w, err)
 			return

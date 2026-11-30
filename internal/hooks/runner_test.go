@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -34,6 +35,7 @@ type runSource struct {
 	changes map[int]forge.Change
 	chErrs  map[int]error
 	chReads int
+	chOpts  []client.ReadOptions
 }
 
 func (s *runSource) Subscribe(ctx context.Context, o client.SubscribeOptions) (<-chan forge.ChangeEvent, error) {
@@ -63,10 +65,11 @@ func (s *runSource) Subscribe(ctx context.Context, o client.SubscribeOptions) (<
 	return ch, nil
 }
 
-func (s *runSource) Change(_ context.Context, _ forge.RepoRef, n int, _ client.ReadOptions) (forge.Change, error) {
+func (s *runSource) Change(_ context.Context, _ forge.RepoRef, n int, o client.ReadOptions) (forge.Change, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.chReads++
+	s.chOpts = append(s.chOpts, o)
 	if err := s.chErrs[n]; err != nil {
 		return forge.Change{}, err
 	}
@@ -217,6 +220,51 @@ func TestRunnerMatchingRuleRuns(t *testing.T) {
 	runEventually(t, "both rules", func() bool { c, _, _ := rc.snapshot(); return len(c) == 2 })
 	if src.chReads != 1 {
 		t.Errorf("change read %d times, want once per event", src.chReads)
+	}
+}
+
+func TestRunnerSubscribesWithRuleTypes(t *testing.T) {
+	lib := forge.RepoRef{Forge: "github", Host: "github.com", Owner: "o", Name: "lib"}
+	checksRule := runCmdRule("c")
+	checksRule.On = forge.EventChecksCompleted
+	libRule := runBuiltinRule()
+	libRule.Repos = []forge.RepoRef{lib}
+	appRule := runBuiltinRule()
+	appRule.Repos = []forge.RepoRef{runRepo}
+	dup := runCmdRule("dup")
+	src := &runSource{}
+	stop := runStart(t, Config{Rules: []Rule{appRule, checksRule, dup, libRule}}, src, &runRecorder{}, runViewer("me"), nil)
+	defer stop()
+	runEventually(t, "both subscriptions", func() bool { return len(src.subscribeCalls()) == 2 })
+	got := map[string][]forge.EventType{}
+	for _, c := range src.subscribeCalls() {
+		got[c.Repo.Name] = c.Types
+	}
+	if want := []forge.EventType{forge.EventStateChanged, forge.EventChecksCompleted}; !slices.Equal(got["r"], want) {
+		t.Errorf("app types = %v, want %v", got["r"], want)
+	}
+	if want := []forge.EventType{forge.EventStateChanged}; !slices.Equal(got["lib"], want) {
+		t.Errorf("lib types = %v, want %v", got["lib"], want)
+	}
+}
+
+func TestRunnerReadsChecksForChecksRule(t *testing.T) {
+	checksRule := runCmdRule("c")
+	checksRule.On = forge.EventChecksCompleted
+	checksEv := runEvent(1, 5)
+	checksEv.Type, checksEv.Old, checksEv.New = forge.EventChecksCompleted, "pending", "pass"
+	src := &runSource{
+		subs:    []runSub{{events: []forge.ChangeEvent{checksEv, runEvent(2, 6)}, hold: true}},
+		changes: map[int]forge.Change{5: runChange(5, "me", "a"), 6: runChange(6, "me", "b")},
+	}
+	rc := &runRecorder{}
+	stop := runStart(t, Config{Rules: []Rule{checksRule, runCmdRule("s")}}, src, rc, runViewer("me"), nil)
+	defer stop()
+	runEventually(t, "both reads", func() bool { src.mu.Lock(); defer src.mu.Unlock(); return len(src.chOpts) == 2 })
+	src.mu.Lock()
+	defer src.mu.Unlock()
+	if !src.chOpts[0].Checks || src.chOpts[1].Checks {
+		t.Errorf("Checks = %v, %v; want true for checks.completed, false for state.changed", src.chOpts[0].Checks, src.chOpts[1].Checks)
 	}
 }
 

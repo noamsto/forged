@@ -722,11 +722,51 @@ func TestIncludeValidation(t *testing.T) {
 		"/v1/change?repo=github.com/o/r&number=1&include=conversation":      200,
 		"/v1/change?repo=github.com/o/r&number=1&include=bogus":             400,
 		"/v1/search?forge=github&q=is:open&include=conversation":            400,
+		"/v1/changes?repo=github.com/o/r&include=checks":                    200,
+		"/v1/changes?repo=github.com/o/r&include=conversation,checks":       200,
+		"/v1/changes?repo=github.com/o/r&include=checks,bogus":              400,
+		"/v1/change?repo=github.com/o/r&number=1&include=checks":            200,
+		"/v1/search?forge=github&q=is:open&include=checks":                  200,
+		"/v1/search?forge=github&q=is:open&include=checks,conversation":     400,
 		"/v1/search?forge=github&q=is:open&include=bogus":                   400,
 		"/v1/search?forge=github&q=is:open":                                 200,
 	} {
 		if got := rawGet(t, h.sock, path); got != want {
 			t.Errorf("GET %s = %d, want %d", path, got, want)
+		}
+	}
+}
+
+func TestIncludeChecksServesChecks(t *testing.T) {
+	h := setup(t)
+	h.fake.SetChanges(repo, []forge.Change{change(1, "feat-a")})
+	h.fake.SetSearch("is:open", []forge.Change{change(1, "feat-a")})
+	ctx := context.Background()
+	o := client.ReadOptions{Checks: true}
+
+	open, err := h.cl.ListOpen(ctx, repo, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	br, err := h.cl.ByBranch(ctx, repo, "feat-a", o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	one, err := h.cl.Change(ctx, repo, 1, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, err := h.cl.Search(ctx, "github", "is:open", 10, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := slices.Concat(open, br, []forge.Change{one}, found)
+	if len(open) != 1 || len(br) != 1 || len(found) != 1 {
+		t.Fatalf("lengths = %d %d %d", len(open), len(br), len(found))
+	}
+	for _, c := range all {
+		if c.Checks.Omitted || c.Checks.Rollup != forge.RollupPass {
+			t.Errorf("#%d checks = %+v, want served", c.Number, c.Checks)
 		}
 	}
 }

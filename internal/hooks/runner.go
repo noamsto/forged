@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -35,6 +36,7 @@ type Options struct {
 type Runner struct {
 	rules  []Rule
 	repos  []forge.RepoRef
+	types  map[forge.RepoRef][]forge.EventType
 	src    Source
 	viewer string
 	log    *slog.Logger
@@ -59,6 +61,7 @@ func New(o Options) (*Runner, error) {
 		runCmd:    runCommand,
 		remove:    removeMergedWorktree,
 		reconcile: reconcileWorktrees,
+		types:     map[forge.RepoRef][]forge.EventType{},
 	}
 	if r.log == nil {
 		r.log = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -70,6 +73,9 @@ func New(o Options) (*Runner, error) {
 		for _, repo := range rule.Repos {
 			if !slices.Contains(r.repos, repo) {
 				r.repos = append(r.repos, repo)
+			}
+			if !slices.Contains(r.types[repo], rule.On) {
+				r.types[repo] = append(r.types[repo], rule.On)
 			}
 		}
 	}
@@ -117,7 +123,7 @@ func (r *Runner) watchRepo(ctx context.Context, repo forge.RepoRef) {
 	reconcilePending := false
 	delay := minBackoff
 	for ctx.Err() == nil {
-		events, err := r.src.Subscribe(ctx, client.SubscribeOptions{Repo: repo, Since: cursor})
+		events, err := r.src.Subscribe(ctx, client.SubscribeOptions{Repo: repo, Types: r.types[repo], Since: cursor})
 		got := false
 		if err != nil {
 			log.Warn("subscribe failed", "err", err)
@@ -218,7 +224,7 @@ func (r *Runner) handle(ctx context.Context, ev forge.ChangeEvent, log *slog.Log
 			// The event came from the cached value, so any age is acceptable;
 			// the default max-age could fail during a forge rate-limit pause.
 			maxAge := time.Hour
-			c, err := r.src.Change(ctx, ev.Repo, ev.Number, client.ReadOptions{MaxAge: &maxAge})
+			c, err := r.src.Change(ctx, ev.Repo, ev.Number, client.ReadOptions{MaxAge: &maxAge, Checks: strings.HasPrefix(string(ev.Type), "checks.")})
 			if err != nil {
 				if ctx.Err() == nil {
 					log.Warn("reading the change failed; skipping its rules", "number", ev.Number, "type", ev.Type, "err", err)
