@@ -3,6 +3,7 @@ package cache
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -662,4 +663,61 @@ func TestSchedProbeUnchangedRevalidatesChecks(t *testing.T) {
 		t.Fatalf("background refreshes = %d, want 0 (checks revalidated)", refreshing)
 	}
 	wantCalls(t, fake, "GetMany", 1)
+}
+
+func TestSchedSubscriberTypesDecideChecksView(t *testing.T) {
+	for _, types := range [][]forge.EventType{nil, {forge.EventChecksCompleted}} {
+		t.Run(fmt.Sprint(types), func(t *testing.T) {
+			c, clk, fake := newTestCache(t)
+			ch := openChange(repoA, 1)
+			ch.Mergeable = forge.MergeableUnknown
+			fake.SetChanges(repoA, []forge.Change{ch})
+			mustRead(t, c, forge.ChangeKey(repoA, 1), ReadOpts{})
+
+			_, cancel := mustSubscribe(t, c, Filter{Repo: repoA, Number: 1, Types: []forge.EventType{forge.EventStateChanged}})
+			tick(c, clk, DefaultOptions().HotInterval)
+			tick(c, clk, DefaultOptions().HotInterval)
+			opts := fake.GetManyOptions()
+			if len(opts) < 3 {
+				t.Fatalf("GetMany options = %v, want scheduled refetches", opts)
+			}
+			for i, o := range opts {
+				if o.Checks {
+					t.Fatalf("GetMany %d options = %+v, want light for a state-only subscriber", i, o)
+				}
+			}
+			cancel()
+
+			mustSubscribe(t, c, Filter{Repo: repoA, Number: 1, Types: types})
+			n := len(opts)
+			tick(c, clk, DefaultOptions().HotInterval)
+			opts = fake.GetManyOptions()
+			if len(opts) <= n || !opts[n].Checks {
+				t.Fatalf("GetMany options after checks subscriber = %v, want checks", opts[n:])
+			}
+		})
+	}
+}
+
+func TestSchedKeepsChecksFreshForChecksReader(t *testing.T) {
+	c, clk, fake := newTestCache(t, withLease(time.Hour))
+	fake.SetChanges(repoA, []forge.Change{openChange(repoA, 1)})
+	k := forge.ChangeKey(repoA, 1)
+	mustRead(t, c, k, ReadOpts{Checks: true})
+	fake.SetProbe(repoA, true)
+
+	for range 3 {
+		for range 5 {
+			tick(c, clk, time.Minute)
+		}
+		mustRead(t, c, k, checksRead(time.Hour))
+	}
+	refs, opts := fake.GetManyRefs(), fake.GetManyOptions()
+	want := []forge.ChangeRef{{Repo: repoA, Number: 1}}
+	for i := 1; i < len(refs); i++ {
+		if opts[i].Checks && slices.Equal(refs[i], want) {
+			return
+		}
+	}
+	t.Fatalf("GetMany calls = %v %v, want a scheduled checks fetch of #1", refs, opts)
 }

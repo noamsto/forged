@@ -46,7 +46,12 @@ type changeEntry struct {
 	// the stored checks were fetched; zero when there are none to serve.
 	checksUntil time.Time
 	checksAt    time.Time
-	q           int // quiet level: consecutive fetches that did not change the entry
+	// The rollup and head SHA of the last stored value with checks, so check
+	// events survive light fetches in between; cleared once checks go unwanted.
+	baseRollup forge.Rollup
+	baseSHA    string
+	hasBase    bool
+	q          int // quiet level: consecutive fetches that did not change the entry
 	poll
 	lastErr error
 
@@ -762,23 +767,30 @@ func (c *Cache) store(start, now time.Time, changes []forge.Change) map[forge.Ch
 		}
 		prev, hadPrev := e.val, e.ok
 		checksAt, carried := now, false
+		var events []forge.ChangeEvent
 		if ch.Checks.Omitted {
 			checksAt = time.Time{}
-			if hadPrev && !prev.Checks.Omitted && prev.Head.SHA == ch.Head.SHA {
-				if members == nil {
-					members = c.checksMembers(now)
-				}
-				if c.checksWanted(now, k, members) {
-					ch.Checks, checksAt, carried = prev.Checks, e.checksAt, true
-				}
+			if members == nil {
+				members = c.checksMembers(now)
 			}
+			wanted := c.checksWanted(now, k, members)
+			if wanted && hadPrev && !prev.Checks.Omitted && prev.Head.SHA == ch.Head.SHA {
+				ch.Checks, checksAt, carried = prev.Checks, e.checksAt, true
+			}
+			if !wanted {
+				e.hasBase = false
+			}
+		} else {
+			if hadPrev && prev.Checks.Omitted && e.hasBase {
+				events = forge.DiffChecks(e.baseRollup, e.baseSHA, ch)
+			}
+			e.baseRollup, e.baseSHA, e.hasBase = ch.Checks.Rollup, ch.Head.SHA, true
 		}
 		e.val, e.ok, e.fetchedAt, e.fullAt, e.wroteStart = ch, true, now, now, start
 		e.checksAt = checksAt
 		e.lastErr, e.backoff = nil, 0
-		var events []forge.ChangeEvent
 		if hadPrev {
-			events = forge.Diff(prev, ch)
+			events = append(events, forge.Diff(prev, ch)...)
 			c.emit(now, events)
 		}
 		diff := !hadPrev || len(events) > 0 || !prev.UpdatedAt.Equal(ch.UpdatedAt)

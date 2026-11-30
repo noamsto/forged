@@ -518,3 +518,17 @@ func TestReadChecksFlightDoesNotJoinLight(t *testing.T) {
 		t.Fatalf("rollup = %q, want pass", got)
 	}
 }
+
+func TestStoreLightKeepsChecksSameSHA(t *testing.T) {
+	c, _, fake := newTestCache(t)
+	fake.SetChanges(repoA, []forge.Change{withSHA(openChange(repoA, 1), "a")})
+	k := forge.ChangeKey(repoA, 1)
+	mustRead(t, c, k, ReadOpts{Checks: true})
+
+	mustRead(t, c, forge.RepoOpen(repoA), maxAge(0))
+	wantCalls(t, fake, "ListOpen", 1)
+	res := mustRead(t, c, k, ReadOpts{})
+	if got := res.Changes[0].Checks; got.Omitted || got.Rollup != forge.RollupPass {
+		t.Fatalf("checks = %+v, want pass carried over", got)
+	}
+}
