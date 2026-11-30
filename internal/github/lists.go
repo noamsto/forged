@@ -100,6 +100,7 @@ func (p *Provider) ListOpen(ctx context.Context, r forge.RepoRef) ([]forge.Chang
 		}
 		vars["c"] = page.PageInfo.EndCursor
 	}
+	changes = changes[:min(len(changes), listCap)]
 	slices.SortFunc(changes, func(a, b forge.Change) int { return b.Number - a.Number })
 	return changes, nil
 }

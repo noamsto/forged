@@ -642,6 +642,32 @@ func TestListOpenPaginates(t *testing.T) {
 	}
 }
 
+func TestListOpenStopsAtCap(t *testing.T) {
+	p, fake := newProvider(t, func(w http.ResponseWriter, _ gqlRequest, n int) {
+		nodes := make([]string, 30)
+		for i := range nodes {
+			nodes[i] = minimalPR(n*100 + i)
+		}
+		_, _ = w.Write(byBranchPageBody(nodes, true, fmt.Sprintf("c%d", n)))
+	})
+
+	got, err := p.ListOpen(context.Background(), alpha)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if n := len(fake.posts()); n != 34 {
+		t.Errorf("POSTs = %d, want 34", n)
+	}
+	if len(got) != 1000 {
+		t.Fatalf("changes = %d, want 1000", len(got))
+	}
+	// Page 34 contributes only its first 10 nodes (3400..3409); the last 20 received are dropped.
+	if got[0].Number != 3409 {
+		t.Errorf("newest kept = #%d, want #3409", got[0].Number)
+	}
+}
+
 func TestByBranchSendsHeadRefAndAllStates(t *testing.T) {
 	p, fake := newProvider(t, serveFixture("bybranch.json", t))
 
@@ -1023,6 +1049,42 @@ func TestGraphQLRateLimitOnHTTP200WithHeadroomIsSecondary(t *testing.T) {
 	p, _ := newProvider(t, func(w http.ResponseWriter, _ gqlRequest, _ int) {
 		w.Header().Set("X-RateLimit-Remaining", "1200")
 		_, _ = w.Write([]byte(`{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}`))
+	})
+
+	_, err := p.ListOpen(context.Background(), alpha)
+
+	var rl *forge.RateLimitError
+	if !errors.As(err, &rl) {
+		t.Fatalf("err = %v, want *forge.RateLimitError", err)
+	}
+	if rl.Kind != forge.RateLimitSecondary {
+		t.Errorf("Kind = %v, want secondary", rl.Kind)
+	}
+}
+
+func TestGraphQLRateLimitOnHTTP200IgnoresUserText(t *testing.T) {
+	pr := strings.Replace(minimalPR(5), `"title":"t5"`, `"title":"abuse detection secondary rate limit"`, 1)
+	p, _ := newProvider(t, func(w http.ResponseWriter, _ gqlRequest, _ int) {
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+		_, _ = w.Write(byBranchPageBody([]string{pr}, false, ""))
+	})
+
+	_, err := p.ListOpen(context.Background(), alpha)
+
+	var rl *forge.RateLimitError
+	if !errors.As(err, &rl) {
+		t.Fatalf("err = %v, want *forge.RateLimitError", err)
+	}
+	if rl.Kind != forge.RateLimitPrimary {
+		t.Errorf("Kind = %v, want primary", rl.Kind)
+	}
+}
+
+func TestGraphQLRateLimitOnHTTP200SecondaryMessageIsSecondary(t *testing.T) {
+	p, _ := newProvider(t, func(w http.ResponseWriter, _ gqlRequest, _ int) {
+		w.Header().Set("X-RateLimit-Remaining", "1200")
+		_, _ = w.Write([]byte(`{"data":null,"errors":[{"type":"RATE_LIMITED","message":"You have exceeded a secondary rate limit."}]}`))
 	})
 
 	_, err := p.ListOpen(context.Background(), alpha)

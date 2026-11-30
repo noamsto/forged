@@ -193,10 +193,16 @@ func (p *Provider) post(ctx context.Context, query string, vars map[string]any) 
 	}
 	// GraphQL reports an exhausted budget on a 200.
 	if resp.Header.Get("X-RateLimit-Remaining") == "0" || slices.ContainsFunc(out.Errors, func(e gqlError) bool { return e.Type == "RATE_LIMITED" }) {
-		if rl := headerRateLimit(resp.Header, body); rl != nil {
+		// Classify from the error messages only: data on a 200 carries user text.
+		msgs := make([]string, len(out.Errors))
+		for i, e := range out.Errors {
+			msgs[i] = e.Message
+		}
+		errText := []byte(strings.Join(msgs, "\n"))
+		if rl := headerRateLimit(resp.Header, errText); rl != nil {
 			return gqlResponse{}, rl
 		}
-		return gqlResponse{}, newRateLimitError(resp.Header, body, time.Now().Add(defaultRetryAfter))
+		return gqlResponse{}, newRateLimitError(resp.Header, errText, time.Now().Add(defaultRetryAfter))
 	}
 	return out, nil
 }
