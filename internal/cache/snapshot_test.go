@@ -347,6 +347,7 @@ func TestSnapshotInvalidatedChangeKeepsCheckEventBaseline(t *testing.T) {
 	pending := withRollup(withSHA(openChange(repoA, 1), "a"), forge.RollupPending)
 	fake.SetChanges(repoA, []forge.Change{pending})
 	k := forge.ChangeKey(repoA, 1)
+	// A checks subscriber keeps the baseline across the invalidating list refetch.
 	_, _ = mustSubscribe(t, c, Filter{Repo: repoA, Types: checkTypes})
 	mustRead(t, c, k, ReadOpts{Checks: true})
 	mustInvalidate(t, c, forge.RepoOpen(repoA))
