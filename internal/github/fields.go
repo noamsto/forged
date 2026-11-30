@@ -9,7 +9,7 @@ import (
 	"github.com/noamsto/forged/forge"
 )
 
-const lightFields = `id number url title author{__typename login ...on User{id name}} state isDraft headRefName headRefOid baseRefName mergeable mergeStateStatus reviewDecision createdAt updatedAt mergedAt closedAt isCrossRepository body additions deletions changedFiles baseRefOid mergeCommit{oid} ` +
+const lightFields = `id number url title author{__typename login ...on User{id name}} state isDraft headRefName headRefOid baseRefName mergeable mergeStateStatus reviewDecision createdAt updatedAt mergedAt closedAt isCrossRepository body additions deletions changedFiles baseRefOid mergeCommit{oid} stack{number size baseRefName} stackEntry{position} ` +
 	`labels(first:50){nodes{name color}} assignees(first:20){nodes{__typename login ...on User{id name}}} ` +
 	`latestReviews(first:20){pageInfo{hasNextPage} nodes{id author{__typename login ...on User{id name}} authorAssociation body state submittedAt commit{oid}}} ` +
 	`closingIssuesReferences(first:50){pageInfo{hasNextPage} nodes{id number url title state repository{id name owner{id login}}}} ` +
@@ -131,6 +131,14 @@ type wirePR struct {
 		EnabledAt      *time.Time `json:"enabledAt"`
 		EnabledBy      *wireActor `json:"enabledBy"`
 	} `json:"autoMergeRequest"`
+	Stack *struct {
+		Number      int    `json:"number"`
+		Size        int    `json:"size"`
+		BaseRefName string `json:"baseRefName"`
+	} `json:"stack"`
+	StackEntry *struct {
+		Position int `json:"position"`
+	} `json:"stackEntry"`
 	Commits struct {
 		Nodes []struct {
 			Commit struct {
@@ -226,6 +234,12 @@ func mapChange(repo forge.RepoRef, w wirePR) forge.Change {
 			AuthorEmail:    am.AuthorEmail,
 			CommitHeadline: am.CommitHeadline,
 			CommitBody:     am.CommitBody,
+		}
+	}
+	if s := w.Stack; s != nil {
+		c.Stack = &forge.Stack{Number: s.Number, Size: s.Size, BaseRef: s.BaseRefName}
+		if w.StackEntry != nil {
+			c.Stack.Position = w.StackEntry.Position
 		}
 	}
 	if len(w.Commits.Nodes) > 0 {

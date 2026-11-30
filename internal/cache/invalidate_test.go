@@ -327,3 +327,15 @@ func TestInvalidateListRefetchesWantedChecksOnce(t *testing.T) {
 		})
 	}
 }
+
+func TestInvalidateByBranchStalesConversationWithoutListRead(t *testing.T) {
+	c, _, fake := newTestCache(t)
+	fake.SetChanges(repoA, []forge.Change{withBranch(convChange(1, "a", convT0), "feature")})
+	mustRead(t, c, forge.ChangeKey(repoA, 1), ReadOpts{})
+	mustReadConversations(t, c, maxAge(time.Hour), convRef(1))
+	wantCalls(t, fake, "Conversations", 1)
+
+	mustInvalidate(t, c, forge.ByBranch(repoA, "feature"))
+	mustReadConversations(t, c, maxAge(time.Hour), convRef(1))
+	wantCalls(t, fake, "Conversations", 2)
+}

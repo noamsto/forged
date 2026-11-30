@@ -2,6 +2,8 @@
   "data": {
     "r0": {
       "pr5": {
+        "stack": {"number": 3, "size": 4, "baseRefName": "main"},
+        "stackEntry": {"position": 2},
         "number": 5,
         "url": "https://github.com/acme/alpha/pull/5",
         "title": "Add retry to the uploader",
@@ -131,6 +133,8 @@
         }
       },
       "pr6": {
+        "stack": null,
+        "stackEntry": null,
         "number": 6,
         "url": "https://github.com/acme/alpha/pull/6",
         "title": "Bump golang.org/x/net from 0.20.0 to 0.21.0",

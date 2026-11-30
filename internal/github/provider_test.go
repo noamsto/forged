@@ -145,7 +145,7 @@ func TestGetManyBatchesRepoGroupsIntoOnePost(t *testing.T) {
 		"pr5:pullRequest(number:5)", "pr6:pullRequest(number:6)", "pr1:pullRequest(number:1)",
 		"headRefOid", "statusCheckRollup", "autoMergeRequest", "__typename",
 		"latestReviews(first:20){pageInfo{hasNextPage}", "closingIssuesReferences(first:50){pageInfo{hasNextPage}",
-		"createdAt", "baseRefOid", "mergeCommit{oid}", "databaseId", "workflowRun{databaseId url",
+		"stack{number size baseRefName}", "stackEntry{position}", "createdAt", "baseRefOid", "mergeCommit{oid}", "databaseId", "workflowRun{databaseId url",
 	} {
 		if !strings.Contains(q, want) {
 			t.Errorf("query missing %q:\n%s", want, q)
@@ -394,6 +394,10 @@ func TestMapChange(t *testing.T) {
 			t.Errorf("ClosingIssues = %+v truncated=%v, want %+v", c.ClosingIssues, c.ClosingIssuesTruncated, wantIssues)
 		}
 
+		if want := (&forge.Stack{Number: 3, Size: 4, BaseRef: "main", Position: 2}); !reflect.DeepEqual(c.Stack, want) {
+			t.Errorf("Stack = %+v, want %+v", c.Stack, want)
+		}
+
 		am := c.AutoMerge
 		if am == nil {
 			t.Fatal("AutoMerge = nil")
@@ -462,6 +466,9 @@ func TestMapChange(t *testing.T) {
 		if c.AutoMerge != nil {
 			t.Errorf("AutoMerge = %+v, want nil", c.AutoMerge)
 		}
+		if c.Stack != nil {
+			t.Errorf("Stack = %+v, want nil for explicit null", c.Stack)
+		}
 		if len(c.Reviews) != 0 {
 			t.Errorf("Reviews = %+v, want none", c.Reviews)
 		}
@@ -479,6 +486,9 @@ func TestMapChange(t *testing.T) {
 
 	t.Run("draft change with failing rollup", func(t *testing.T) {
 		c := got[refs[2]].Change
+		if c.Stack != nil {
+			t.Errorf("Stack = %+v, want nil when keys are absent", c.Stack)
+		}
 		if c.Repo != beta || !c.Draft || c.Mergeable != forge.MergeableUnknown || c.MergeState != "draft" ||
 			c.ReviewDecision != forge.ReviewChangesRequested {
 			t.Errorf("change = %+v", c)
@@ -503,6 +513,17 @@ func TestMapChange(t *testing.T) {
 			t.Errorf("ClosingIssues = %+v truncated=%v, want 1 issue and truncated", c.ClosingIssues, c.ClosingIssuesTruncated)
 		}
 	})
+}
+
+func TestMapChangeStackWithoutEntryHasPositionZero(t *testing.T) {
+	var w wirePR
+	if err := json.Unmarshal([]byte(`{"stack":{"number":9,"size":2,"baseRefName":"trunk"},"stackEntry":null}`), &w); err != nil {
+		t.Fatal(err)
+	}
+	c := mapChange(alpha, w)
+	if want := (&forge.Stack{Number: 9, Size: 2, BaseRef: "trunk"}); !reflect.DeepEqual(c.Stack, want) {
+		t.Errorf("Stack = %+v, want %+v", c.Stack, want)
+	}
 }
 
 func TestGetManyPerRefOutcomes(t *testing.T) {

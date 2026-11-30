@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -55,6 +56,27 @@ func TestSnapshotRoundTripHonoursOriginalFetchTime(t *testing.T) {
 	waitCalls(t, fake, "GetMany", 2)
 }
 
+func TestSnapshotPersistsStack(t *testing.T) {
+	c, clk, fake := newTestCache(t)
+	stacked := openChange(repoA, 1)
+	stacked.Stack = &forge.Stack{Number: 3, Size: 4, BaseRef: "main", Position: 2}
+	fake.SetChanges(repoA, []forge.Change{stacked})
+	k := forge.ChangeKey(repoA, 1)
+	mustRead(t, c, k, ReadOpts{})
+	path := saveSnapshot(t, c)
+
+	c2 := newPeerCache(clk, fake)
+	if err := c2.LoadSnapshot(path); err != nil {
+		t.Fatalf("LoadSnapshot: %v", err)
+	}
+	fake.SetChanges(repoA, []forge.Change{openChange(repoA, 1)})
+
+	res := mustRead(t, c2, k, maxAge(time.Minute))
+	if len(res.Changes) != 1 || !reflect.DeepEqual(res.Changes[0].Stack, stacked.Stack) {
+		t.Fatalf("result = %+v, want Stack %+v from the snapshot", res.Changes, stacked.Stack)
+	}
+}
+
 func TestSnapshotNeverPersistsConversations(t *testing.T) {
 	c, clk, fake := newTestCache(t)
 	fake.SetChanges(repoA, []forge.Change{openChange(repoA, 1)})
@@ -90,6 +112,12 @@ func TestSnapshotRejectsOlderVersion(t *testing.T) {
 
 	if err := c.LoadSnapshot(path); err == nil || !strings.Contains(err.Error(), "unsupported version 1") {
 		t.Fatalf("LoadSnapshot err = %v, want unsupported version 1", err)
+	}
+	if err := os.WriteFile(path, []byte(`{"version":2,"changes":[],"lists":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.LoadSnapshot(path); err == nil || !strings.Contains(err.Error(), "unsupported version 2") {
+		t.Fatalf("LoadSnapshot err = %v, want unsupported version 2", err)
 	}
 }
 

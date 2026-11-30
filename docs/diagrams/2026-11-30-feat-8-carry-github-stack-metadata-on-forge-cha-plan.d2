@@ -1,0 +1,14 @@
+direction: right
+gh: "GitHub GraphQL\nPullRequest.stack / stackEntry"
+fields: "fields.go (changed)\nchangeFields + stack, stackEntry"
+map: "mapChange (changed)\nsets Change.Stack when stack != nil"
+model: "forge.Change (changed)\n+ Stack, nil if not stacked"
+cache: "cache + snapshot (changed)\nversion 3, v2 rejected"
+api: "forged API / client"
+prdash: "prdash\nreads stack from shared cache"
+gh -> fields
+fields -> map
+map -> model
+model -> cache
+cache -> api
+api -> prdash

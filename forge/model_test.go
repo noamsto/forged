@@ -168,6 +168,9 @@ func TestChangeJSONShape(t *testing.T) {
 	if _, ok := m["autoMerge"]; ok {
 		t.Fatalf("autoMerge must be omitted when nil: %s", b)
 	}
+	if _, ok := m["stack"]; ok {
+		t.Fatalf("stack must be omitted when nil: %s", b)
+	}
 	for k, want := range map[string]any{
 		"state":          "open",
 		"mergeable":      "conflict",
@@ -236,7 +239,7 @@ func TestChangeJSONToleratesMissingNewKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !got.CreatedAt.IsZero() || got.Base.SHA != "" || got.MergeCommit != "" || got.ClosingIssues != nil ||
-		got.ClosingIssuesTruncated || got.ReviewsTruncated || got.Conversation != nil {
+		got.ClosingIssuesTruncated || got.ReviewsTruncated || got.Conversation != nil || got.Stack != nil {
 		t.Fatalf("new change fields not zero: %+v", got)
 	}
 	if r := got.Reviews[0]; r.ID != "" || r.Body != "" || r.AuthorAssociation != "" || r.CommitOID != "" {
@@ -271,6 +274,7 @@ func TestChangeJSONRoundTripNewFields(t *testing.T) {
 		Repo: forge.RepoRef{Forge: "github", Host: "github.com", Owner: "o", Name: "r"}, RepoID: "R_1", OwnerID: "O_1",
 	}}
 	want.ClosingIssuesTruncated = true
+	want.Stack = &forge.Stack{Number: 3, Size: 4, BaseRef: "main", Position: 2}
 	want.Checks.Runs[0].ID, want.Checks.Runs[0].RunID, want.Checks.Runs[0].JobID = 1, 2, 3
 	want.Checks.Runs[0].RunURL = "https://github.com/o/r/actions/runs/2"
 	want.Reviews = []forge.Review{{ID: "RV_1", Author: forge.Actor{Login: "g"}, State: "approved", Body: "ok", SubmittedAt: at, AuthorAssociation: "MEMBER", CommitOID: "abc123"}}
