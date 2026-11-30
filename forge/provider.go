@@ -24,8 +24,7 @@ const (
 // RateLimitError is returned (wrapped) when the forge rate-limits a request.
 type RateLimitError struct {
 	RetryAfter time.Time
-	// Kind is the limit that was hit: primary (quota) or secondary (abuse).
-	Kind RateLimitKind
+	Kind       RateLimitKind
 	// Resource is GitHub's X-RateLimit-Resource header; it may be empty.
 	Resource string
 }
