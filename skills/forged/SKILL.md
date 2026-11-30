@@ -196,7 +196,8 @@ forged hooks --config ~/.config/forged/hooks.toml
   event, not at config load. Put a literal `--` before such elements
   (`{branch}`).
 - A command's stdin JSON holds the event and the whole change, including
-  `createdAt`, `base.sha`, `mergeCommit` (oid string), `closingIssues` and check
+  `createdAt`, `base.sha`, `mergeCommit` (oid string), `closingIssues`, `stack` (`number`,
+  `size`, `baseRef`, `position`; omitted when not stacked) and check
   run ids (`checks.runs[].id`, `runId`, `jobId`), but never the conversation
   (threads, comments, all reviews).
 - Event data is attacker controlled: never splice it into `sh -c` scripts.

@@ -54,11 +54,11 @@ func TestRoundTripAgainstRealServer(t *testing.T) {
 	o.Clock = clock.NewFake(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC))
 	o.BatchWindow = 0
 	c := cache.New(map[string]forge.Provider{"github/github.com": fake}, o)
-	fake.SetChanges(repo, []forge.Change{{Repo: repo, Number: 7, Title: "t", State: forge.StateOpen}})
+	fake.SetChanges(repo, []forge.Change{{Repo: repo, Number: 7, Title: "t", State: forge.StateOpen, Stack: &forge.Stack{Number: 3, Size: 4, BaseRef: "main", Position: 2}}})
 
 	cl := client.New(serve(t, server.New(c, "v1")))
 	got, err := cl.Change(context.Background(), repo, 7, client.ReadOptions{})
-	if err != nil || got.Number != 7 || got.Title != "t" {
+	if err != nil || got.Number != 7 || got.Title != "t" || got.Stack == nil || *got.Stack != (forge.Stack{Number: 3, Size: 4, BaseRef: "main", Position: 2}) {
 		t.Fatalf("Change = %+v, %v", got, err)
 	}
 }

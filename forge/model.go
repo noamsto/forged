@@ -113,6 +113,7 @@ type Change struct {
 	Checks           Checks         `json:"checks"`
 	Reviews          []Review       `json:"reviews,omitempty"`
 	AutoMerge        *AutoMerge     `json:"autoMerge,omitempty"`
+	Stack            *Stack         `json:"stack,omitempty"`
 	ReviewsTruncated bool           `json:"reviewsTruncated,omitempty"`
 	CreatedAt        time.Time      `json:"createdAt,omitzero"`
 	UpdatedAt        time.Time      `json:"updatedAt"`
@@ -241,6 +242,14 @@ type Comment struct {
 	CreatedAt         time.Time `json:"createdAt"`
 	UpdatedAt         time.Time `json:"updatedAt"`
 	AuthorAssociation string    `json:"authorAssociation,omitempty"`
+}
+
+// Stack describes the GitHub stack a change belongs to; nil when not stacked.
+type Stack struct {
+	Number   int    `json:"number"`
+	Size     int    `json:"size"`
+	BaseRef  string `json:"baseRef"`
+	Position int    `json:"position"`
 }
 
 type AutoMerge struct {
