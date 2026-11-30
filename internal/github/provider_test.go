@@ -128,7 +128,7 @@ func TestGetManyBatchesRepoGroupsIntoOnePost(t *testing.T) {
 	p, fake := newProvider(t, serveFixture("batch_two_repos.json", t))
 	refs := []forge.ChangeRef{{Repo: alpha, Number: 5}, {Repo: alpha, Number: 6}, {Repo: beta, Number: 1}}
 
-	got, err := p.GetMany(context.Background(), refs)
+	got, err := p.GetMany(context.Background(), refs, forge.FetchOptions{Checks: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +176,7 @@ func TestGetManyChunksAtMaxBatch(t *testing.T) {
 		refs = append(refs, forge.ChangeRef{Repo: alpha, Number: n})
 	}
 
-	got, err := p.GetMany(context.Background(), refs)
+	got, err := p.GetMany(context.Background(), refs, forge.FetchOptions{Checks: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +207,7 @@ func TestGetManyChunksAtMaxBatch(t *testing.T) {
 func TestMapChange(t *testing.T) {
 	p, _ := newProvider(t, serveFixture("batch_two_repos.json", t))
 	refs := []forge.ChangeRef{{Repo: alpha, Number: 5}, {Repo: alpha, Number: 6}, {Repo: beta, Number: 1}}
-	got, err := p.GetMany(context.Background(), refs)
+	got, err := p.GetMany(context.Background(), refs, forge.FetchOptions{Checks: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -419,7 +419,7 @@ func TestGetManyPerRefOutcomes(t *testing.T) {
 	p, _ := newProvider(t, func(w http.ResponseWriter, _ gqlRequest, _ int) { _, _ = w.Write([]byte(resp)) })
 	refs := []forge.ChangeRef{{Repo: alpha, Number: 5}, {Repo: alpha, Number: 7}, {Repo: beta, Number: 1}}
 
-	got, err := p.GetMany(context.Background(), refs)
+	got, err := p.GetMany(context.Background(), refs, forge.FetchOptions{Checks: true})
 	if err != nil {
 		t.Fatalf("top-level err = %v, want nil", err)
 	}
@@ -441,7 +441,7 @@ func TestGetManyHTTPFailureFailsChunkRefs(t *testing.T) {
 	})
 	refs := []forge.ChangeRef{{Repo: alpha, Number: 5}, {Repo: beta, Number: 1}}
 
-	got, err := p.GetMany(context.Background(), refs)
+	got, err := p.GetMany(context.Background(), refs, forge.FetchOptions{Checks: true})
 	if err != nil {
 		t.Fatalf("top-level err = %v, want nil", err)
 	}
@@ -714,7 +714,7 @@ func TestGetManyPartialErrorsFailRefs(t *testing.T) {
 	p, _ := newProvider(t, func(w http.ResponseWriter, _ gqlRequest, _ int) { _, _ = w.Write([]byte(resp)) })
 	refs := []forge.ChangeRef{{Repo: alpha, Number: 9}, {Repo: alpha, Number: 5}}
 
-	got, err := p.GetMany(context.Background(), refs)
+	got, err := p.GetMany(context.Background(), refs, forge.FetchOptions{Checks: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -766,7 +766,7 @@ func TestGraphQLRateLimitOnHTTP200(t *testing.T) {
 	var rl *forge.RateLimitError
 
 	ref := forge.ChangeRef{Repo: alpha, Number: 5}
-	got, err := p.GetMany(context.Background(), []forge.ChangeRef{ref})
+	got, err := p.GetMany(context.Background(), []forge.ChangeRef{ref}, forge.FetchOptions{Checks: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -782,7 +782,7 @@ func TestGetManySkipsInvalidNumbers(t *testing.T) {
 	p, fake := newProvider(t, aliasedResponse)
 	refs := []forge.ChangeRef{{Repo: alpha, Number: 5}, {Repo: alpha, Number: -1}, {Repo: alpha, Number: 1 << 40}}
 
-	got, err := p.GetMany(context.Background(), refs)
+	got, err := p.GetMany(context.Background(), refs, forge.FetchOptions{Checks: true})
 	if err != nil {
 		t.Fatal(err)
 	}

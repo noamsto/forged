@@ -233,7 +233,7 @@ func firstError(errs []gqlError) error {
 
 func (p *Provider) Get(ctx context.Context, r forge.RepoRef, number int) (forge.Change, error) {
 	ref := forge.ChangeRef{Repo: r, Number: number}
-	got, err := p.GetMany(ctx, []forge.ChangeRef{ref})
+	got, err := p.GetMany(ctx, []forge.ChangeRef{ref}, forge.FetchOptions{Checks: true})
 	if err != nil {
 		return forge.Change{}, err
 	}

@@ -138,7 +138,7 @@ func (b *batcher) run(bt batch) {
 	defer cancel()
 	start := b.clock.Now()
 	end := b.meter.begin(b.name, "GetMany")
-	got, err := b.p.GetMany(ctx, refs)
+	got, err := b.p.GetMany(ctx, refs, forge.FetchOptions{Checks: true})
 	end()
 	for ref, waiters := range bt {
 		o := outcome{Fetched: got[ref], start: start}

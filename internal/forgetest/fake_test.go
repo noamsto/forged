@@ -39,7 +39,7 @@ func TestFake(t *testing.T) {
 
 	f.FailRepo(bad, errors.New("boom"))
 	refs := []forge.ChangeRef{{Repo: r, Number: 9}, {Repo: r, Number: 2}, {Repo: bad, Number: 1}}
-	got, err := f.GetMany(ctx, refs)
+	got, err := f.GetMany(ctx, refs, forge.FetchOptions{Checks: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestFake(t *testing.T) {
 	rl := &forge.RateLimitError{RetryAfter: time.Unix(1, 0)}
 	f.SetError("GetMany", rl)
 	var target *forge.RateLimitError
-	if _, err := f.GetMany(ctx, refs); !errors.As(err, &target) {
+	if _, err := f.GetMany(ctx, refs, forge.FetchOptions{Checks: true}); !errors.As(err, &target) {
 		t.Fatalf("GetMany err = %v, want RateLimitError", err)
 	}
 
@@ -183,4 +183,37 @@ func TestFakeConversationsGate(t *testing.T) {
 	}
 	f.Release()
 	<-done
+}
+
+func TestFakeGetManyOptions(t *testing.T) {
+	ctx := context.Background()
+	r := forge.RepoRef{Forge: "github", Host: "github.com", Owner: "o", Name: "r"}
+	f := forgetest.New()
+	c := change(r, 1, forge.StateOpen, "a")
+	c.Checks.Rollup = forge.RollupPass
+	f.SetChanges(r, []forge.Change{c})
+	refs := []forge.ChangeRef{{Repo: r, Number: 1}}
+
+	full, err := f.GetMany(ctx, refs, forge.FetchOptions{Checks: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := full[refs[0]].Change.Checks.Rollup; got != forge.RollupPass {
+		t.Fatalf("checks fetch rollup = %q, want %q", got, forge.RollupPass)
+	}
+	light, err := f.GetMany(ctx, refs, forge.FetchOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := light[refs[0]].Change.Checks; !reflect.DeepEqual(got, forge.Checks{Omitted: true}) {
+		t.Fatalf("light fetch checks = %+v, want Omitted only", got)
+	}
+
+	want := []forge.FetchOptions{{Checks: true}, {Checks: false}}
+	if got := f.GetManyOptions(); !reflect.DeepEqual(got, want) || len(got) != len(f.GetManyRefs()) {
+		t.Fatalf("GetManyOptions = %+v, want %+v aligned with refs", got, want)
+	}
+	if got := f.Capabilities().MaxChecksBatch; got != 20 {
+		t.Fatalf("MaxChecksBatch = %d, want 20", got)
+	}
 }

@@ -21,6 +21,7 @@ type Fake struct {
 	failFn   map[string]error
 	calls    map[string]int
 	refs     [][]forge.ChangeRef
+	opts     []forge.FetchOptions
 	convs    map[forge.ChangeRef]forge.Conversation
 	convRefs [][]forge.ChangeRef
 	viewer   string
@@ -117,6 +118,13 @@ func (f *Fake) GetManyRefs() [][]forge.ChangeRef {
 	return slices.Clone(f.refs)
 }
 
+// GetManyOptions returns the options of each GetMany call, index-aligned with GetManyRefs.
+func (f *Fake) GetManyOptions() []forge.FetchOptions {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.opts)
+}
+
 // ConversationRefs returns the refs of each Conversations call, each sorted by repo, number.
 func (f *Fake) ConversationRefs() [][]forge.ChangeRef {
 	f.mu.Lock()
@@ -176,7 +184,7 @@ func (f *Fake) enter(ctx context.Context, method string) error {
 }
 
 func (f *Fake) Capabilities() forge.Capabilities {
-	return forge.Capabilities{ConditionalRequests: true, MaxBatch: 50}
+	return forge.Capabilities{ConditionalRequests: true, MaxBatch: 50, MaxChecksBatch: 20}
 }
 
 func (f *Fake) ListOpen(ctx context.Context, r forge.RepoRef) ([]forge.Change, error) {
@@ -213,9 +221,10 @@ func (f *Fake) Get(ctx context.Context, r forge.RepoRef, number int) (forge.Chan
 	return forge.Change{}, forge.ErrNotFound
 }
 
-func (f *Fake) GetMany(ctx context.Context, refs []forge.ChangeRef) (map[forge.ChangeRef]forge.Fetched, error) {
+func (f *Fake) GetMany(ctx context.Context, refs []forge.ChangeRef, o forge.FetchOptions) (map[forge.ChangeRef]forge.Fetched, error) {
 	f.mu.Lock()
 	f.refs = append(f.refs, sortedRefs(refs))
+	f.opts = append(f.opts, o)
 	f.mu.Unlock()
 
 	if err := f.enter(ctx, "GetMany"); err != nil {
@@ -230,6 +239,9 @@ func (f *Fake) GetMany(ctx context.Context, refs []forge.ChangeRef) (map[forge.C
 			continue
 		}
 		if c, ok := f.lookup(ref.Repo, ref.Number); ok {
+			if !o.Checks {
+				c.Checks = forge.Checks{Omitted: true}
+			}
 			out[ref] = forge.Fetched{Change: c}
 			continue
 		}

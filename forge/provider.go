@@ -23,7 +23,12 @@ type Capabilities struct {
 	Events              bool
 	ConditionalRequests bool
 	MaxBatch            int
+	// MaxChecksBatch is the refs per request that select checks; 0 means MaxBatch.
+	MaxChecksBatch int
 }
+
+// FetchOptions selects optional field sets for a GetMany call.
+type FetchOptions struct{ Checks bool }
 
 type ChangeRef struct {
 	Repo   RepoRef
@@ -45,7 +50,7 @@ type Provider interface {
 	// Get returns ErrNotFound when the change is absent.
 	Get(ctx context.Context, r RepoRef, number int) (Change, error)
 	// GetMany has every requested ref present unless err != nil (whole call failed).
-	GetMany(ctx context.Context, refs []ChangeRef) (map[ChangeRef]Fetched, error)
+	GetMany(ctx context.Context, refs []ChangeRef, o FetchOptions) (map[ChangeRef]Fetched, error)
 	ByBranch(ctx context.Context, r RepoRef, branch string) ([]Change, error)
 	// Search limit is at most 100.
 	Search(ctx context.Context, query string, limit int) ([]Change, error)

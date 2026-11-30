@@ -81,7 +81,7 @@ func buildBatchQuery(groups []repoGroup, fields string) (string, map[string]any)
 
 // GetMany resolves refs in as few requests as the chunk cap allows. Every ref
 // is present in the result; failures are per ref, so the error is always nil.
-func (p *Provider) GetMany(ctx context.Context, refs []forge.ChangeRef) (map[forge.ChangeRef]forge.Fetched, error) {
+func (p *Provider) GetMany(ctx context.Context, refs []forge.ChangeRef, _ forge.FetchOptions) (map[forge.ChangeRef]forge.Fetched, error) {
 	out := make(map[forge.ChangeRef]forge.Fetched, len(refs))
 	valid := make([]forge.ChangeRef, 0, len(refs))
 	for _, r := range refs {

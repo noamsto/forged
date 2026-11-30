@@ -134,8 +134,8 @@ type heldGetMany struct {
 	gmRelease chan struct{}
 }
 
-func (h heldGetMany) GetMany(ctx context.Context, refs []forge.ChangeRef) (map[forge.ChangeRef]forge.Fetched, error) {
-	got, err := h.Fake.GetMany(ctx, refs)
+func (h heldGetMany) GetMany(ctx context.Context, refs []forge.ChangeRef, o forge.FetchOptions) (map[forge.ChangeRef]forge.Fetched, error) {
+	got, err := h.Fake.GetMany(ctx, refs, o)
 	close(h.gmEntered)
 	<-h.gmRelease
 	return got, err

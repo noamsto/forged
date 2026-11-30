@@ -20,6 +20,7 @@ type ReadOpts struct {
 	MaxAge    time.Duration
 	MaxAgeSet bool // false → Options.DefaultMaxAge; true with MaxAge 0 → fetch now
 	Focus     bool
+	Checks    bool
 }
 
 type Result struct {
