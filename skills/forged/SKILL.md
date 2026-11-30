@@ -22,7 +22,9 @@ forged pr list -R noamsto/forged --json number,title,headRefName
 - Fallback to `gh` is automatic for anything outside the cached subset or when the
   daemon is down. Call `forged` first, never `gh` "to be safe".
 - `forged status` prints daemon stats; `stats.PausedUntil` lists providers paused by a
-  rate limit and when they resume. Reads fail until then, so wait rather than retry.
+  rate limit and when they resume. While a provider is paused, `forged pr` reads the cache cannot answer fall back to `gh`
+  without saying why and still reach GitHub; when `gh` reports a rate limit, check
+  `forged status` and hold off on `--max-age 0` reads until `stats.PausedUntil` has passed.
 - Default freshness (30s) suits exploring. Add `--max-age 0` on the read that
   precedes an action: a merge, a status report, a next-step decision.
 

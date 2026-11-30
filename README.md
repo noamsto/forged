@@ -83,14 +83,14 @@ start, so the first start after an upgrade begins empty. The conversation
 | Negative result (not found, empty branch lookup) | max-age capped at 15s |
 | Terminal change (merged or closed) | max-age at least 1h; refreshed every 1h |
 | Lease | A read leases an entry for 10m; unleased entries stop being refreshed |
-| Hot (open, leased, checks pending or mergeable unknown, focused, or invalidated within 5m) | Refetched every 25s; all due hot changes share one batched call |
+| Hot (open, leased, checks pending while checks are wanted or mergeable unknown, focused, or invalidated within 5m) | Refetched every 25s; all due hot changes share one batched call |
 | Warm (other leased entries) | Repo probed every 2m with a conditional request; refetched only if it changed |
 | Warm hard refresh | Refetched in full at least every 10m, covering state the probe cannot see |
 | Quiet back-off | Per key: while refetches find nothing changed, the warm interval doubles from 2m (4m, 8m) up to the 10m ceiling; a change resets it |
 | Dormant by-branch key | A branch lookup whose changes are all merged or closed, or that came back empty 3 times in a row, is not polled. A read after its lease lapsed, a `focus=1` read or `invalidate` re-heats it. A dormant empty answer is fresh for the reader's max-age, not the 15s negative cap |
 | Cold (unleased) | Not polled; evicted after 1h without a read |
-| Search queries | No probe; refetched every 2m while leased |
-| Rate limit | Primary limits and secondary limits (403 or 429 with a rate-limit body) pause the provider until `Retry-After`, else `X-RateLimit-Reset`, else 1m; reads return the error, polling stops. `forged status` shows the end time as `stats.PausedUntil` |
+| Search queries | No probe; refetched every 2m while leased, subject to the quiet back-off |
+| Rate limit | Any 429, or a 403 with `X-RateLimit-Remaining: 0`, a numeric `Retry-After` or a secondary-limit or abuse message, pauses the provider until `Retry-After`, else `X-RateLimit-Reset` (only when remaining is 0), else 1m; reads return the error, polling stops. `forged status` shows the end time as `stats.PausedUntil` |
 | Failed poll | Exponential backoff, up to 10m |
 
 Caveats and controls:
@@ -362,8 +362,9 @@ checkout = "~/git/me/app"
 `--config PATH`, default `$XDG_CONFIG_HOME/forged/hooks.toml`, else
 `~/.config/forged/hooks.toml`. Unknown keys are rejected. The runner needs a
 running daemon (socket activation starts it). The runner subscribes to the
-event types its rules use, and asks the daemon for checks only when handling a
-`checks.*` event.
+event types its rules use, and asks the daemon for checks when handling a
+`checks.*` event and whenever a command rule runs (it receives the whole change);
+builtin-only events stay light.
 
 Top level: `viewer`, the login "my PRs" means. Default: `gh api user --jq .login`,
 resolved at start (an error if a rule needs it and it cannot be resolved).
@@ -545,9 +546,10 @@ if errors.Is(err, client.ErrUnavailable) {
 above. `ErrNotFound` means 404; other non-2xx responses are `*APIError`.
 
 `List(ctx, repo, client.ListQuery{Head, Author, State, Limit}, opts)` maps to
-`/v1/changes`. `ReadOptions.Checks` sets `include=checks` on `Change`, `List`
-and `Search`; without it a change's `Checks.Omitted` is true and its rollup
-empty. `ReadOptions.Conversation` sets `include=conversation` on `Change`
+`/v1/changes`. `ReadOptions.Checks` sets `include=checks` on `Change`, `List`,
+`ListOpen`, `ByBranch` and `Search`; without it a change nobody asked checks for
+has `Checks.Omitted` true and an empty rollup (a change someone else wants
+checks for still carries them). `ReadOptions.Conversation` sets `include=conversation` on `Change`
 and `List` and fills `Change.Conversation` (review threads, comments, all
 reviews); other reads ignore it. `List` re-checks the answer: it applies `State`
 and `Limit` itself, and returns `ErrStaleDaemon` when the daemon ignored

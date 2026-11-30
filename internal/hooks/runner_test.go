@@ -258,13 +258,33 @@ func TestRunnerReadsChecksForChecksRule(t *testing.T) {
 		changes: map[int]forge.Change{5: runChange(5, "me", "a"), 6: runChange(6, "me", "b")},
 	}
 	rc := &runRecorder{}
-	stop := runStart(t, Config{Rules: []Rule{checksRule, runCmdRule("s")}}, src, rc, runViewer("me"), nil)
+	stop := runStart(t, Config{Rules: []Rule{checksRule, runBuiltinRule()}}, src, rc, runViewer("me"), nil)
 	defer stop()
 	runEventually(t, "both reads", func() bool { src.mu.Lock(); defer src.mu.Unlock(); return len(src.chOpts) == 2 })
 	src.mu.Lock()
 	defer src.mu.Unlock()
 	if !src.chOpts[0].Checks || src.chOpts[1].Checks {
 		t.Errorf("Checks = %v, %v; want true for checks.completed, false for state.changed", src.chOpts[0].Checks, src.chOpts[1].Checks)
+	}
+}
+
+func TestRunnerReadsChecksForCommandRules(t *testing.T) {
+	review := runCmdRule("r")
+	review.On = forge.EventReviewSubmitted
+	reviewEv := runEvent(1, 5)
+	reviewEv.Type = forge.EventReviewSubmitted
+	src := &runSource{
+		subs:    []runSub{{events: []forge.ChangeEvent{reviewEv, runEvent(2, 6)}, hold: true}},
+		changes: map[int]forge.Change{5: runChange(5, "me", "a"), 6: runChange(6, "me", "b")},
+	}
+	rc := &runRecorder{}
+	stop := runStart(t, Config{Rules: []Rule{review, runBuiltinRule()}}, src, rc, runViewer("me"), nil)
+	defer stop()
+	runEventually(t, "both reads", func() bool { src.mu.Lock(); defer src.mu.Unlock(); return len(src.chOpts) == 2 })
+	src.mu.Lock()
+	defer src.mu.Unlock()
+	if !src.chOpts[0].Checks || src.chOpts[1].Checks {
+		t.Errorf("Checks = %v, %v; want true for a command rule's event, false for a builtin-only event", src.chOpts[0].Checks, src.chOpts[1].Checks)
 	}
 }
 

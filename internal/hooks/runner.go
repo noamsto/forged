@@ -214,25 +214,29 @@ func (r *Runner) reconcileRepo(ctx context.Context, repo forge.RepoRef, log *slo
 }
 
 func (r *Runner) handle(ctx context.Context, ev forge.ChangeEvent, log *slog.Logger) {
-	var ch forge.Change
-	fetched := false
+	var matched []Rule
+	// Command rules receive the whole change on stdin, so they get its checks.
+	wantChecks := strings.HasPrefix(string(ev.Type), "checks.")
 	for _, rule := range r.rules {
-		if !rule.MatchEvent(ev) {
-			continue
+		if rule.MatchEvent(ev) {
+			matched = append(matched, rule)
+			wantChecks = wantChecks || rule.Builtin == ""
 		}
-		if !fetched {
-			// The event came from the cached value, so any age is acceptable;
-			// the default max-age could fail during a forge rate-limit pause.
-			maxAge := time.Hour
-			c, err := r.src.Change(ctx, ev.Repo, ev.Number, client.ReadOptions{MaxAge: &maxAge, Checks: strings.HasPrefix(string(ev.Type), "checks.")})
-			if err != nil {
-				if ctx.Err() == nil {
-					log.Warn("reading the change failed; skipping its rules", "number", ev.Number, "type", ev.Type, "err", err)
-				}
-				return
-			}
-			ch, fetched = c, true
+	}
+	if len(matched) == 0 {
+		return
+	}
+	// The event came from the cached value, so any age is acceptable;
+	// the default max-age could fail during a forge rate-limit pause.
+	maxAge := time.Hour
+	ch, err := r.src.Change(ctx, ev.Repo, ev.Number, client.ReadOptions{MaxAge: &maxAge, Checks: wantChecks})
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Warn("reading the change failed; skipping its rules", "number", ev.Number, "type", ev.Type, "err", err)
 		}
+		return
+	}
+	for _, rule := range matched {
 		if !rule.MatchChange(ch, r.viewer) {
 			continue
 		}
