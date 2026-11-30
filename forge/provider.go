@@ -12,11 +12,36 @@ var (
 	ErrUnsupported = errors.New("forge: unsupported forge or host")
 )
 
+// RateLimitKind distinguishes GitHub's primary (hourly quota) limit from its
+// secondary (burst or abuse) limits.
+type RateLimitKind string
+
+const (
+	RateLimitPrimary   RateLimitKind = "primary"
+	RateLimitSecondary RateLimitKind = "secondary"
+)
+
 // RateLimitError is returned (wrapped) when the forge rate-limits a request.
-type RateLimitError struct{ RetryAfter time.Time }
+type RateLimitError struct {
+	RetryAfter time.Time
+	// Kind is the limit that was hit: primary (quota) or secondary (abuse).
+	Kind RateLimitKind
+	// Resource is GitHub's X-RateLimit-Resource header; it may be empty.
+	Resource string
+}
 
 func (e *RateLimitError) Error() string {
 	return fmt.Sprintf("forge: rate limited until %s", e.RetryAfter.Format(time.RFC3339))
+}
+
+// Budget is a provider's rate-limit budget as last observed.
+type Budget struct {
+	Resource   string
+	Limit      int
+	Remaining  int
+	Used       int
+	Reset      time.Time
+	ObservedAt time.Time
 }
 
 type Capabilities struct {
@@ -81,4 +106,10 @@ type ConversationProvider interface {
 // authenticated user.
 type ViewerProvider interface {
 	Viewer(ctx context.Context) (string, error)
+}
+
+// BudgetProvider is an optional capability: the latest rate-limit budget the
+// provider observed, false before any.
+type BudgetProvider interface {
+	Budget() (Budget, bool)
 }

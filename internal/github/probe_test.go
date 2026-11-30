@@ -192,12 +192,13 @@ func TestProbeRateLimitShapes(t *testing.T) {
 		headers map[string]string
 		body    string
 		want    func(before, after time.Time) (lo, hi time.Time) // nil: not a rate limit
+		kind    forge.RateLimitKind
 	}{
-		{"403 secondary body past 150 bytes", http.StatusForbidden, nil, longSecondary, afterMinute},
-		{"429 secondary no headers", http.StatusTooManyRequests, nil, `{"message":"You have exceeded a secondary rate limit"}`, afterMinute},
+		{"403 secondary body past 150 bytes", http.StatusForbidden, nil, longSecondary, afterMinute, forge.RateLimitSecondary},
+		{"429 secondary no headers", http.StatusTooManyRequests, nil, `{"message":"You have exceeded a secondary rate limit"}`, afterMinute, forge.RateLimitSecondary},
 		{"403 primary reset", http.StatusForbidden, map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": strconv.FormatInt(reset.Unix(), 10)}, `{"message":"API rate limit exceeded"}`,
-			func(_, _ time.Time) (time.Time, time.Time) { return reset, reset }},
-		{"403 permission", http.StatusForbidden, nil, `{"message":"Resource not accessible"}`, nil},
+			func(_, _ time.Time) (time.Time, time.Time) { return reset, reset }, forge.RateLimitPrimary},
+		{"403 permission", http.StatusForbidden, nil, `{"message":"Resource not accessible"}`, nil, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -227,6 +228,9 @@ func TestProbeRateLimitShapes(t *testing.T) {
 			lo, hi := tt.want(before, after)
 			if rl.RetryAfter.Before(lo) || rl.RetryAfter.After(hi) {
 				t.Errorf("RetryAfter = %v, want in [%v, %v]", rl.RetryAfter, lo, hi)
+			}
+			if rl.Kind != tt.kind {
+				t.Errorf("Kind = %v, want %v", rl.Kind, tt.kind)
 			}
 		})
 	}

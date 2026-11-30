@@ -129,6 +129,7 @@ type Cache struct {
 	lists        map[forge.Key]*listEntry
 	inflightList map[forge.RepoRef]chan struct{}  // closed when that repo-open fetch has stored
 	paused       map[string]*forge.RateLimitError // by provider name, until RetryAfter
+	lastLimit    map[string]RateLimitEvent        // latest rate limit by provider name
 	viewers      map[string]string                // authenticated login by provider name
 	refreshing   map[string]bool                  // background refreshes in flight, by key
 	subs         map[*subscriber]struct{}
@@ -152,11 +153,12 @@ func New(providers map[string]forge.Provider, o Options) *Cache {
 		lists:        map[forge.Key]*listEntry{},
 		inflightList: map[forge.RepoRef]chan struct{}{},
 		paused:       map[string]*forge.RateLimitError{},
+		lastLimit:    map[string]RateLimitEvent{},
 		viewers:      map[string]string{},
 		refreshing:   map[string]bool{},
 		subs:         map[*subscriber]struct{}{},
 		events:       newEventLog(o.Clock.Now(), o.EventBuffer),
-		meter:        meter{calls: map[string]int{}},
+		meter:        meter{calls: map[string]int{}, lists: map[string]int{}},
 	}
 	for name, p := range providers {
 		for _, checks := range []bool{false, true} {
@@ -186,7 +188,7 @@ func (c *Cache) Read(ctx context.Context, k forge.Key, o ReadOpts) (Result, erro
 	if !fresh && !k.IsList() && maxAge > 0 && !stale {
 		listDone = c.inflightList[k.Repo]
 	}
-	f := fetchReq{name: name, k: k, maxAge: maxAge, checks: o.Checks}
+	f := fetchReq{name: name, k: k, maxAge: maxAge, checks: o.Checks, trigger: "read"}
 	if !fresh && k.IsList() {
 		f.staleMembers = c.staleMembers(k, maxAge, o.Checks)
 	}
@@ -241,6 +243,7 @@ type fetchReq struct {
 	maxAge       time.Duration
 	checks       bool
 	staleMembers []forge.ChangeRef
+	trigger      string // what started the fetch, for list-call attribution
 }
 
 // key names the reader's refresh; checks readers never share a light one.
@@ -275,7 +278,7 @@ func (c *Cache) fetch(ctx context.Context, f fetchReq) error {
 		})
 	}
 	err := c.flight(ctx, f.k.String(), c.o.ListFetchTimeout, func(fctx context.Context) error {
-		return c.fetchList(fctx, f.name, f.k)
+		return c.fetchList(fctx, f.name, f.k, f.trigger)
 	})
 	if err != nil || !f.checks {
 		return err
@@ -344,8 +347,10 @@ func (c *Cache) refreshAsync(f fetchReq) {
 	if skip {
 		return
 	}
+	rf := f
+	rf.trigger = "refresh"
 	go func() {
-		_ = c.fetch(context.Background(), f)
+		_ = c.fetch(context.Background(), rf)
 		c.mu.Lock()
 		delete(c.refreshing, f.key())
 		c.mu.Unlock()
@@ -696,14 +701,14 @@ func (c *Cache) applyFetched(name string, got map[forge.ChangeRef]outcome) map[f
 			if e := c.changes[forge.ChangeKey(ref.Repo, ref.Number)]; e != nil {
 				e.lastErr = f.Err
 			}
-			c.notePause(name, f.Err)
+			c.notePause(name, "GetMany", f.Err)
 			failed[ref] = f.Err
 		}
 	}
 	return failed
 }
 
-func (c *Cache) fetchList(ctx context.Context, name string, k forge.Key) error {
+func (c *Cache) fetchList(ctx context.Context, name string, k forge.Key, trigger string) error {
 	p := c.knownProvider(name)
 	if k.Kind == forge.KindRepoOpen {
 		done := make(chan struct{})
@@ -719,24 +724,28 @@ func (c *Cache) fetchList(ctx context.Context, name string, k forge.Key) error {
 	}
 	var changes []forge.Change
 	var err error
+	var method string
 	start := c.o.Clock.Now()
 	switch k.Kind {
 	case forge.KindRepoOpen:
-		end := c.meter.begin(name, "ListOpen")
+		method = "ListOpen"
+		end := c.meter.beginList(name, method, trigger)
 		changes, err = p.ListOpen(ctx, k.Repo)
 		end()
 	case forge.KindByBranch:
-		end := c.meter.begin(name, "ByBranch")
+		method = "ByBranch"
+		end := c.meter.beginList(name, method, trigger)
 		changes, err = p.ByBranch(ctx, k.Repo, k.Branch)
 		end()
 	default: // forge.KindQuery
-		end := c.meter.begin(name, "Search")
+		method = "Search"
+		end := c.meter.beginList(name, method, trigger)
 		changes, err = p.Search(ctx, k.Query, k.Limit)
 		end()
 	}
 	if err != nil {
 		c.mu.Lock()
-		c.notePause(name, err)
+		c.notePause(name, method, err)
 		c.listEntry(k).lastErr = err
 		c.mu.Unlock()
 		return err

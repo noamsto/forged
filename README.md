@@ -90,7 +90,7 @@ start, so the first start after an upgrade begins empty. The conversation
 | Dormant by-branch key | A branch lookup whose changes are all merged or closed, or that came back empty 3 times in a row, is not polled. A read after its lease lapsed, a `focus=1` read or `invalidate` re-heats it. A dormant empty answer is fresh for the reader's max-age, not the 15s negative cap |
 | Cold (unleased) | Not polled; evicted after 1h without a read |
 | Search queries | No probe; refetched every 2m while leased, subject to the quiet back-off |
-| Rate limit | Any 429, or a 403 with `X-RateLimit-Remaining: 0`, a numeric `Retry-After` or a secondary-limit or abuse message, pauses the provider until `Retry-After`, else `X-RateLimit-Reset` (only when remaining is 0), else 1m; reads return the error, polling stops. `forged status` shows the end time as `stats.PausedUntil` |
+| Rate limit | Any 429, or a 403 with `X-RateLimit-Remaining: 0`, a numeric `Retry-After` or a secondary-limit or abuse message, pauses the provider until `Retry-After`, else `X-RateLimit-Reset` (only when remaining is 0), else 1m; reads return the error, polling stops. `forged status` shows the end time as `stats.PausedUntil`; `stats.LastRateLimit` names the call kind (`Method`), limit kind (`primary`/`secondary`) and `Resource` of the latest limit; `stats.Budget` is the GraphQL budget from GitHub's response headers, the bucket GraphQL enforces (`gh api rate_limit` can report another window); `stats.ListCalls` counts list fetches by trigger (`read`, `refresh`, `poll`, `invalidate`; a fetch shared by several callers counts once, under the caller that started it) |
 | Failed poll | Exponential backoff, up to 10m |
 
 Caveats and controls:

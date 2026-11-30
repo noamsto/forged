@@ -68,7 +68,7 @@ func (c *Cache) Invalidate(ctx context.Context, k forge.Key) error {
 
 	return c.flight(ctx, viewKey("invalidate:"+k.String(), checks), c.fetchTimeout(k), func(fctx context.Context) error {
 		if k.IsList() {
-			return c.fetchList(fctx, name, k)
+			return c.fetchList(fctx, name, k, "invalidate")
 		}
 		return c.fetchChanges(name, []forge.ChangeRef{{Repo: k.Repo, Number: k.Number}})
 	})

@@ -6,12 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 
 	"github.com/noamsto/forged/forge"
 )
 
 const (
-	listPageSize = 50
+	// A page stays at 1 GraphQL point (GitHub counts each nested connection once
+	// per node; see cost_test.go), and 20 leaves room for one more nested
+	// connection in lightFields.
+	listPageSize = 30
+	byBranchPage = 20
+
 	listCap      = 1000
 	byBranchSize = 100
 
@@ -19,13 +25,13 @@ const (
 	maxSearchLimit     = 100
 )
 
-const listQuery = `query($o:String!,$n:String!,$c:String){repository(owner:$o,name:$n){` +
-	`pullRequests(states:OPEN,first:50,after:$c,orderBy:{field:CREATED_AT,direction:DESC}){` +
+var listQuery = `query($o:String!,$n:String!,$c:String){repository(owner:$o,name:$n){` +
+	`pullRequests(states:OPEN,first:` + strconv.Itoa(listPageSize) + `,after:$c,orderBy:{field:CREATED_AT,direction:DESC}){` +
 	`pageInfo{hasNextPage endCursor} nodes{` + lightFields + `}}}}`
 
-const byBranchQuery = `query($o:String!,$n:String!,$b:String!){repository(owner:$o,name:$n){` +
-	`pullRequests(headRefName:$b,first:100,states:[OPEN,CLOSED,MERGED],orderBy:{field:CREATED_AT,direction:DESC}){` +
-	`nodes{` + lightFields + `}}}}`
+var byBranchQuery = `query($o:String!,$n:String!,$b:String!,$c:String){repository(owner:$o,name:$n){` +
+	`pullRequests(headRefName:$b,first:` + strconv.Itoa(byBranchPage) + `,after:$c,states:[OPEN,CLOSED,MERGED],orderBy:{field:CREATED_AT,direction:DESC}){` +
+	`pageInfo{hasNextPage endCursor} nodes{` + lightFields + `}}}}`
 
 const searchQuery = `query($q:String!,$n:Int!){search(query:$q,type:ISSUE,first:$n){nodes{...on PullRequest{` +
 	lightFields + `}}}}`
@@ -99,15 +105,28 @@ func (p *Provider) ListOpen(ctx context.Context, r forge.RepoRef) ([]forge.Chang
 }
 
 func (p *Provider) ByBranch(ctx context.Context, r forge.RepoRef, branch string) ([]forge.Change, error) {
-	resp, err := p.post(ctx, byBranchQuery, map[string]any{"o": r.Owner, "n": r.Name, "b": branch})
-	if err != nil {
-		return nil, err
+	var changes []forge.Change
+	vars := map[string]any{"o": r.Owner, "n": r.Name, "b": branch}
+	for {
+		resp, err := p.post(ctx, byBranchQuery, vars)
+		if err != nil {
+			return nil, err
+		}
+		page, err := repoPullRequests(resp)
+		if err != nil {
+			return nil, err
+		}
+		nodes, err := mapAll(r, page.Nodes)
+		if err != nil {
+			return nil, err
+		}
+		changes = append(changes, nodes...)
+		if !page.PageInfo.HasNextPage || len(changes) >= byBranchSize {
+			break
+		}
+		vars["c"] = page.PageInfo.EndCursor
 	}
-	page, err := repoPullRequests(resp)
-	if err != nil {
-		return nil, err
-	}
-	return mapAll(r, page.Nodes)
+	return changes[:min(len(changes), byBranchSize)], nil
 }
 
 func clampLimit(limit int) int {

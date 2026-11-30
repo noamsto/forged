@@ -129,7 +129,7 @@ func (c *Cache) fetchConversations(ctx context.Context, name string, refs []forg
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if err != nil {
-			c.notePause(name, err)
+			c.notePause(name, "Conversations", err)
 			return nil, err
 		}
 		now := c.o.Clock.Now()
@@ -139,7 +139,7 @@ func (c *Cache) fetchConversations(ctx context.Context, name string, refs []forg
 			k := forge.ChangeKey(ref.Repo, ref.Number)
 			r := got[ref]
 			if r.Err != nil {
-				c.notePause(name, r.Err)
+				c.notePause(name, "Conversations", r.Err)
 				if firstErr == nil {
 					firstErr = fmt.Errorf("%s: %w", k, r.Err)
 				}
@@ -200,7 +200,7 @@ func (c *Cache) Viewer(ctx context.Context, repo forge.RepoRef) (string, error) 
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if err != nil {
-			c.notePause(name, err)
+			c.notePause(name, "Viewer", err)
 			return "", err
 		}
 		c.viewers[name] = login

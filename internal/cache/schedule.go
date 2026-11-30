@@ -268,7 +268,7 @@ func (c *Cache) pollList(ctx context.Context, name string, k forge.Key) {
 		return
 	}
 	err := c.flight(ctx, k.String(), c.o.ListFetchTimeout, func(fctx context.Context) error {
-		return c.fetchList(fctx, name, k)
+		return c.fetchList(fctx, name, k, "poll")
 	})
 	if err == nil {
 		return
@@ -295,7 +295,7 @@ func (c *Cache) probe(ctx context.Context, name string, r forge.RepoRef, rp *rep
 	now := c.o.Clock.Now()
 	switch {
 	case err != nil:
-		c.notePause(name, err)
+		c.notePause(name, "Probe", err)
 		for _, k := range rp.lists {
 			if e := c.lists[k]; e != nil {
 				e.fail(now, c.o.WarmInterval, c.o.MaxBackoff)
@@ -406,12 +406,14 @@ func (c *Cache) isPaused(name string) bool {
 	return c.pause(name) != nil
 }
 
-// notePause pauses provider name when err is a rate limit. Requires c.mu.
-func (c *Cache) notePause(name string, err error) {
+// notePause records a rate-limit err of method as provider name's latest limit
+// event and pauses the provider. Requires c.mu.
+func (c *Cache) notePause(name, method string, err error) {
 	var rl *forge.RateLimitError
 	if !errors.As(err, &rl) {
 		return
 	}
+	c.lastLimit[name] = RateLimitEvent{At: c.o.Clock.Now(), Method: method, Kind: rl.Kind, Resource: rl.Resource, Until: rl.RetryAfter}
 	if cur := c.paused[name]; cur == nil || rl.RetryAfter.After(cur.RetryAfter) {
 		c.paused[name] = rl
 	}

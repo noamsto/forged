@@ -25,6 +25,7 @@ forged pr list -R noamsto/forged --json number,title,headRefName
   rate limit and when they resume. While a provider is paused, `forged pr` reads the cache cannot answer fall back to `gh`
   without saying why and still reach GitHub; when `gh` reports a rate limit, check
   `forged status` and hold off on `--max-age 0` reads until `stats.PausedUntil` has passed.
+  `stats.Budget` is the remaining GraphQL points and reset as GraphQL reports them; `stats.LastRateLimit` names the call and limit that tripped.
 - Default freshness (30s) suits exploring. Add `--max-age 0` on the read that
   precedes an action: a merge, a status report, a next-step decision.
 

@@ -45,9 +45,14 @@ type Provider struct {
 
 	probedMu sync.Mutex
 	probed   map[forge.RepoRef]struct{}
+
+	budgetMu  sync.Mutex
+	budget    forge.Budget
+	hasBudget bool
 }
 
 var _ forge.Provider = (*Provider)(nil)
+var _ forge.BudgetProvider = (*Provider)(nil)
 
 func New(o Options) *Provider {
 	if o.GraphQLURL == "" {
@@ -176,6 +181,7 @@ func (p *Provider) post(ctx context.Context, query string, vars map[string]any) 
 	if err != nil {
 		return out, err
 	}
+	p.noteBudget(resp.Header)
 	if resp.StatusCode != http.StatusOK {
 		if rl := rateLimitError(resp, body); rl != nil {
 			return out, rl
@@ -187,10 +193,10 @@ func (p *Provider) post(ctx context.Context, query string, vars map[string]any) 
 	}
 	// GraphQL reports an exhausted budget on a 200.
 	if resp.Header.Get("X-RateLimit-Remaining") == "0" || slices.ContainsFunc(out.Errors, func(e gqlError) bool { return e.Type == "RATE_LIMITED" }) {
-		if rl := headerRateLimit(resp.Header); rl != nil {
+		if rl := headerRateLimit(resp.Header, body); rl != nil {
 			return gqlResponse{}, rl
 		}
-		return gqlResponse{}, &forge.RateLimitError{RetryAfter: time.Now().Add(defaultRetryAfter)}
+		return gqlResponse{}, newRateLimitError(resp.Header, body, time.Now().Add(defaultRetryAfter))
 	}
 	return out, nil
 }
@@ -204,10 +210,55 @@ func rateLimitError(resp *http.Response, body []byte) *forge.RateLimitError {
 	if !limited {
 		return nil
 	}
-	if rl := headerRateLimit(resp.Header); rl != nil {
+	if rl := headerRateLimit(resp.Header, body); rl != nil {
 		return rl
 	}
-	return &forge.RateLimitError{RetryAfter: time.Now().Add(defaultRetryAfter)}
+	return newRateLimitError(resp.Header, body, time.Now().Add(defaultRetryAfter))
+}
+
+// Budget returns the rate-limit budget from the latest response that carried
+// rate-limit headers.
+func (p *Provider) Budget() (forge.Budget, bool) {
+	p.budgetMu.Lock()
+	defer p.budgetMu.Unlock()
+	return p.budget, p.hasBudget
+}
+
+func (p *Provider) noteBudget(h http.Header) {
+	remaining, err := strconv.Atoi(h.Get("X-RateLimit-Remaining"))
+	if err != nil {
+		return
+	}
+	limit, _ := strconv.Atoi(h.Get("X-RateLimit-Limit"))
+	used, _ := strconv.Atoi(h.Get("X-RateLimit-Used"))
+	var resetAt time.Time
+	if reset, err := strconv.ParseInt(h.Get("X-RateLimit-Reset"), 10, 64); err == nil {
+		resetAt = time.Unix(reset, 0)
+	}
+	p.budgetMu.Lock()
+	defer p.budgetMu.Unlock()
+	p.budget = forge.Budget{
+		Resource:   h.Get("X-RateLimit-Resource"),
+		Limit:      limit,
+		Remaining:  remaining,
+		Used:       used,
+		Reset:      resetAt,
+		ObservedAt: time.Now(),
+	}
+	p.hasBudget = true
+}
+
+func newRateLimitError(h http.Header, body []byte, retryAfter time.Time) *forge.RateLimitError {
+	return &forge.RateLimitError{RetryAfter: retryAfter, Kind: limitKind(h, body), Resource: h.Get("X-RateLimit-Resource")}
+}
+
+// limitKind: GitHub's primary limit always answers with X-RateLimit-Remaining: 0,
+// so a limit response with headroom or without rate-limit headers is secondary.
+func limitKind(h http.Header, body []byte) forge.RateLimitKind {
+	if secondaryLimit(body) || hasRetryAfter(h) || h.Get("X-RateLimit-Remaining") != "0" {
+		return forge.RateLimitSecondary
+	}
+	return forge.RateLimitPrimary
 }
 
 func secondaryLimit(body []byte) bool {
@@ -220,15 +271,15 @@ func hasRetryAfter(h http.Header) bool {
 	return err == nil
 }
 
-func headerRateLimit(h http.Header) *forge.RateLimitError {
+func headerRateLimit(h http.Header, body []byte) *forge.RateLimitError {
 	if s, err := strconv.Atoi(h.Get("Retry-After")); err == nil {
-		return &forge.RateLimitError{RetryAfter: time.Now().Add(time.Duration(s) * time.Second)}
+		return newRateLimitError(h, body, time.Now().Add(time.Duration(s)*time.Second))
 	}
 	if h.Get("X-RateLimit-Remaining") != "0" {
 		return nil
 	}
 	if reset, err := strconv.ParseInt(h.Get("X-RateLimit-Reset"), 10, 64); err == nil {
-		return &forge.RateLimitError{RetryAfter: time.Unix(reset, 0)}
+		return newRateLimitError(h, body, time.Unix(reset, 0))
 	}
 	return nil
 }

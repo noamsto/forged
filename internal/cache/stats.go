@@ -4,23 +4,47 @@ import (
 	"maps"
 	"sync"
 	"time"
+
+	"github.com/noamsto/forged/forge"
 )
 
+// RateLimitEvent is the latest rate limit a provider hit.
+type RateLimitEvent struct {
+	At       time.Time
+	Method   string
+	Kind     forge.RateLimitKind
+	Resource string
+	Until    time.Time
+}
+
 type Stats struct {
-	Keys         int // change and list entries
-	Hot          int
-	Warm         int
-	Cold         int
-	Inflight     int                  // upstream calls in progress
-	BatchPending int                  // change refs queued and not yet sent upstream
-	Calls        map[string]int       // upstream calls by "<provider key>.<Method>"
-	PausedUntil  map[string]time.Time // rate-limited providers by key
+	Keys          int // change and list entries
+	Hot           int
+	Warm          int
+	Cold          int
+	Inflight      int                       // upstream calls in progress
+	BatchPending  int                       // change refs queued and not yet sent upstream
+	Calls         map[string]int            // upstream calls by "<provider key>.<Method>"
+	PausedUntil   map[string]time.Time      // rate-limited providers by key
+	Budget        map[string]forge.Budget   // latest rate-limit budget by provider key
+	LastRateLimit map[string]RateLimitEvent // latest rate limit hit by provider key
+	ListCalls     map[string]int            // list fetches by "<provider key>.<Method>.<trigger>"
 }
 
 type meter struct {
 	mu       sync.Mutex
 	inflight int
 	calls    map[string]int
+	lists    map[string]int
+}
+
+// beginList is begin for a list fetch, also counted by what triggered it.
+func (m *meter) beginList(provider, method, trigger string) func() {
+	end := m.begin(provider, method)
+	m.mu.Lock()
+	m.lists[provider+"."+method+"."+trigger]++
+	m.mu.Unlock()
+	return end
 }
 
 // begin records an upstream call and returns the function that ends it.
@@ -37,7 +61,7 @@ func (m *meter) begin(provider, method string) func() {
 }
 
 func (c *Cache) Stats() Stats {
-	s := Stats{PausedUntil: map[string]time.Time{}}
+	s := Stats{PausedUntil: map[string]time.Time{}, Budget: map[string]forge.Budget{}}
 	c.mu.Lock()
 	now := c.o.Clock.Now()
 	members, checksMembers := c.leasedMembers(now), c.checksMembers(now)
@@ -64,12 +88,22 @@ func (c *Cache) Stats() Stats {
 			s.PausedUntil[name] = rl.RetryAfter
 		}
 	}
+	s.LastRateLimit = maps.Clone(c.lastLimit)
 	c.mu.Unlock()
+
+	for name, p := range c.providers {
+		if bp, ok := p.(forge.BudgetProvider); ok {
+			if b, ok := bp.Budget(); ok {
+				s.Budget[name] = b
+			}
+		}
+	}
 
 	c.meter.mu.Lock()
 	s.Inflight = c.meter.inflight
 	s.Calls = make(map[string]int, len(c.meter.calls))
 	maps.Copy(s.Calls, c.meter.calls)
+	s.ListCalls = maps.Clone(c.meter.lists)
 	c.meter.mu.Unlock()
 	for _, b := range c.batchers {
 		s.BatchPending += b.pendingRefs()
