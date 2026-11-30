@@ -342,6 +342,28 @@ func TestSnapshotNegativeEntrySeedsNoChecksBaseline(t *testing.T) {
 	}
 }
 
+func TestSnapshotInvalidatedChangeKeepsCheckEventBaseline(t *testing.T) {
+	c, clk, fake := newTestCache(t)
+	pending := withRollup(withSHA(openChange(repoA, 1), "a"), forge.RollupPending)
+	fake.SetChanges(repoA, []forge.Change{pending})
+	k := forge.ChangeKey(repoA, 1)
+	// A checks subscriber keeps the baseline across the invalidating list refetch.
+	_, _ = mustSubscribe(t, c, Filter{Repo: repoA, Types: checkTypes})
+	mustRead(t, c, k, ReadOpts{Checks: true})
+	mustInvalidate(t, c, forge.RepoOpen(repoA))
+	path := saveSnapshot(t, c)
+
+	clk.Advance(time.Second)
+	c2 := newPeerCache(clk, fake)
+	if err := c2.LoadSnapshot(path); err != nil {
+		t.Fatalf("LoadSnapshot: %v", err)
+	}
+	ch, _ := mustSubscribe(t, c2, Filter{Repo: repoA, Types: checkTypes})
+	fake.SetChanges(repoA, []forge.Change{withRollup(pending, forge.RollupFail)})
+	mustRead(t, c2, k, checksRead(0))
+	wantEventTypes(t, ch, forge.EventChecksCompleted)
+}
+
 func TestSnapshotKeepsInvalidatedChecksStale(t *testing.T) {
 	c, clk, fake := newTestCache(t)
 	pending := withRollup(withSHA(openChange(repoA, 1), "a"), forge.RollupPending)
