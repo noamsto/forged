@@ -9,8 +9,9 @@ import (
 
 // Invalidate refetches k now, even when fresh, and returns once the result is
 // stored. Invalidating a change marks it hot for HotHold and its cached
-// conversation stale; invalidating a repo-open list does that to every cached
-// entry of the repo, and a by-branch list to the changes it currently holds.
+// conversation stale. Invalidating a repo-open list marks the cached
+// conversation of every change in the repo stale, and a by-branch list does so
+// for the changes it holds and every cached change whose head is that branch.
 func (c *Cache) Invalidate(ctx context.Context, k forge.Key) error {
 	name, err := c.provider(k)
 	if err != nil {
@@ -41,6 +42,11 @@ func (c *Cache) Invalidate(ctx context.Context, k forge.Key) error {
 				if e := c.changes[forge.ChangeKey(ref.Repo, ref.Number)]; e != nil {
 					e.staleConv()
 				}
+			}
+		}
+		for ck, e := range c.changes {
+			if ck.Repo == k.Repo && e.val.Head.Ref == k.Branch {
+				e.staleConv()
 			}
 		}
 	}
