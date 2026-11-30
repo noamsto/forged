@@ -244,3 +244,66 @@ func TestChecksFetchPastAbsenceEmitsNoStaleTransition(t *testing.T) {
 	}
 	wantNoEvent(t, ch)
 }
+
+func TestChecksFetchStartedBeforeAbsenceNeverLandsAfterReappearance(t *testing.T) {
+	c, clk, fake, g := newGatedCache()
+	k := forge.ChangeKey(repoA, 1)
+	a := withSHA(openChange(repoA, 1), "a")
+	fake.SetChanges(repoA, []forge.Change{a})
+	mustRead(t, c, k, checksRead(0))
+	ch, _ := mustSubscribe(t, c, Filter{Repo: repoA, Types: checkTypes})
+
+	fake.SetChanges(repoA, []forge.Change{withRollup(a, forge.RollupFail)})
+	gt := g.hold(callChecks)
+	read := readAsync(c, k, checksRead(0))
+	<-gt.entered
+	clk.Advance(time.Second)
+	fake.SetChanges(repoA, nil)
+	mustInvalidate(t, c, k)
+	clk.Advance(time.Second)
+	fake.SetChanges(repoA, []forge.Change{a})
+	mustRead(t, c, forge.RepoOpen(repoA), maxAge(0))
+	n := fake.Calls("GetMany")
+	close(gt.release)
+	out := <-read
+	wantRollup(t, out, forge.RollupPass)
+	wantCalls(t, fake, "GetMany", n+1)
+	wantNoEvent(t, ch)
+}
+
+// setQuietLevel sets k's quiet level to q and returns the level it replaced.
+func setQuietLevel(t *testing.T, c *Cache, k forge.Key, q int) int {
+	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e := c.changes[k]
+	if e == nil {
+		t.Fatalf("no entry for %s", k)
+	}
+	old := e.q
+	e.q = q
+	return old
+}
+
+func TestLateChecksTransitionResetsQuietLevel(t *testing.T) {
+	c, clk, fake, g := newGatedCache()
+	k := forge.ChangeKey(repoA, 1)
+	branch := forge.ByBranch(repoA, "feat")
+	pending := withRollup(withBranch(withSHA(openChange(repoA, 1), "a"), "feat"), forge.RollupPending)
+	fake.SetChanges(repoA, []forge.Change{pending})
+	mustRead(t, c, k, checksRead(0))
+
+	fake.SetChanges(repoA, []forge.Change{withRollup(pending, forge.RollupFail)})
+	gt := g.hold(callChecks)
+	checks := readAsync(c, k, checksRead(0))
+	<-gt.entered
+	clk.Advance(time.Second)
+	mustRead(t, c, branch, maxAge(0))
+	setQuietLevel(t, c, k, 3)
+	close(gt.release)
+	wantRollup(t, <-checks, forge.RollupFail)
+
+	if q := setQuietLevel(t, c, k, 0); q != 0 {
+		t.Fatalf("quiet level = %d after a late checks transition, want 0", q)
+	}
+}

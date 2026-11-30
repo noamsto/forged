@@ -819,7 +819,6 @@ func (c *Cache) store(start, now time.Time, changes []forge.Change) map[forge.Ch
 		if !valueNewer {
 			if len(events) > 0 {
 				e.q = 0
-				changed[ref] = true
 			}
 			continue
 		}

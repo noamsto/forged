@@ -287,3 +287,29 @@ func TestSnapshotLoadSeedsCheckEventBaseline(t *testing.T) {
 	mustRead(t, c2, k, checksRead(0))
 	wantEventTypes(t, ch, forge.EventChecksCompleted)
 }
+
+func TestSnapshotNegativeEntrySeedsNoChecksBaseline(t *testing.T) {
+	for _, rollup := range []forge.Rollup{forge.RollupPass, forge.RollupFail} {
+		t.Run(string(rollup), func(t *testing.T) {
+			c, clk, fake := newTestCache(t)
+			k := forge.ChangeKey(repoA, 1)
+			if _, err := c.Read(context.Background(), k, ReadOpts{}); !errors.Is(err, forge.ErrNotFound) {
+				t.Fatalf("Read err = %v, want ErrNotFound", err)
+			}
+			path := saveSnapshot(t, c)
+
+			clk.Advance(time.Second)
+			c2 := newPeerCache(clk, fake)
+			if err := c2.LoadSnapshot(path); err != nil {
+				t.Fatalf("LoadSnapshot: %v", err)
+			}
+			ch, _ := mustSubscribe(t, c2, Filter{Repo: repoA, Types: checkTypes})
+			fake.SetChanges(repoA, []forge.Change{withRollup(openChange(repoA, 1), rollup)})
+			res := mustRead(t, c2, k, checksRead(0))
+			if got := res.Changes[0].Checks.Rollup; got != rollup {
+				t.Fatalf("rollup = %s, want %s", got, rollup)
+			}
+			wantNoEvent(t, ch)
+		})
+	}
+}
