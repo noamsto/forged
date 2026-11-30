@@ -1,0 +1,29 @@
+direction: down
+
+tick: "schedule.go Tick → plan()"
+dormant: "by-branch dormant\n(all terminal / DeadAfter empty)\nskipped; re-heat on lapsed lease" { class: good }
+quiet: "per-key quiet level q\nmin(WarmInterval<<q, WarmMaxAge)" { class: good }
+probe: "probe() Changed:\nrefetch only due members" { class: good }
+want: "checksWanted(k)\nchecksUntil / list member /\nsubscriber Types" { class: good }
+light: "light batcher\nGetMany, 50/req, no rollup" { class: good }
+heavy: "checks batcher\nGetMany, ≤20/req, rollup" { class: good }
+lists: "ListOpen / ByBranch / Search\nlight fields, Checks.Omitted" { class: good }
+store: "store(): carry-over same SHA\nbaseline + forge.DiffChecks"
+classify: "rateLimitError(resp, body)\n429 / 403 secondary / Remaining 0" { class: good }
+pause: "notePause → PausedUntil\nforged status"
+include: "include=checks\nclient / gh shim / hooks" { class: good }
+
+include -> want: "ReadOpts.Checks"
+tick -> dormant: "skip dead keys"
+tick -> quiet
+quiet -> probe
+probe -> want: "member refetch"
+want -> heavy: "wanted" { style.animated: true }
+want -> light: "not wanted" { style.animated: true }
+probe -> lists: "list refetch" { style.animated: true }
+heavy -> store
+light -> store
+lists -> store
+heavy -> classify: "403/429"
+lists -> classify: "403/429"
+classify -> pause: "pause until RetryAfter"
