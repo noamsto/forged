@@ -105,7 +105,6 @@ func parseListQuery(q url.Values) (listQuery, error) {
 	return lq, err
 }
 
-// include is the parsed include parameter.
 type include struct{ conversation, checks bool }
 
 // includeParam parses include, a comma list of "conversation" and "checks".

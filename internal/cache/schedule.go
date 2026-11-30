@@ -60,8 +60,8 @@ func (c *Cache) leasedMembers(now time.Time) map[forge.ChangeRef]bool {
 }
 
 // hotContent: state the repo probe cannot see moving, or a subscribed change,
-// so it is polled directly. Pending checks count only while checks are wanted
-// (checksMembers from checksMembers). Requires c.mu.
+// so it is polled directly. Pending checks count only while checks are wanted.
+// Requires c.mu.
 func (c *Cache) hotContent(now time.Time, k forge.Key, e *changeEntry, checksMembers map[forge.ChangeRef]bool) bool {
 	return e.ok && e.val.IsOpen() && (e.val.Mergeable == forge.MergeableUnknown ||
 		now.Before(e.focusUntil) || now.Before(e.hotUntil) || c.watched(k) ||
