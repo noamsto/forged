@@ -1,0 +1,15 @@
+direction: right
+gh: "GitHub GraphQL\nPullRequest.stack / stackEntry"
+fields: "fields.go\nchangeFields (no stack)"
+map: mapChange
+model: "forge.Change\n(no stack)"
+cache: "cache + snapshot v2"
+api: "forged API / client"
+prdash: "prdash\nown GraphQL request per PR"
+gh -> fields: not queried
+fields -> map
+map -> model
+model -> cache
+cache -> api
+api -> prdash: stack data missing
+prdash -> gh: duplicate request
