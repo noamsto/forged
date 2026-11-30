@@ -9,11 +9,13 @@ import (
 	"github.com/noamsto/forged/forge"
 )
 
-const changeFields = `id number url title author{__typename login ...on User{id name}} state isDraft headRefName headRefOid baseRefName mergeable mergeStateStatus reviewDecision createdAt updatedAt mergedAt closedAt isCrossRepository body additions deletions changedFiles baseRefOid mergeCommit{oid} ` +
+const lightFields = `id number url title author{__typename login ...on User{id name}} state isDraft headRefName headRefOid baseRefName mergeable mergeStateStatus reviewDecision createdAt updatedAt mergedAt closedAt isCrossRepository body additions deletions changedFiles baseRefOid mergeCommit{oid} ` +
 	`labels(first:50){nodes{name color}} assignees(first:20){nodes{__typename login ...on User{id name}}} ` +
 	`latestReviews(first:20){pageInfo{hasNextPage} nodes{id author{__typename login ...on User{id name}} authorAssociation body state submittedAt commit{oid}}} ` +
 	`closingIssuesReferences(first:50){pageInfo{hasNextPage} nodes{id number url title state repository{id name owner{id login}}}} ` +
-	`autoMergeRequest{authorEmail commitBody commitHeadline mergeMethod enabledAt enabledBy{login ...on User{id name}}} ` +
+	`autoMergeRequest{authorEmail commitBody commitHeadline mergeMethod enabledAt enabledBy{login ...on User{id name}}}`
+
+const changeFields = lightFields + ` ` +
 	`commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){pageInfo{hasNextPage} nodes{__typename ` +
 	`...on CheckRun{databaseId name status conclusion startedAt completedAt detailsUrl checkSuite{workflowRun{databaseId url workflow{name}}}} ` +
 	`...on StatusContext{context state targetUrl createdAt}}}}}}}`
@@ -142,6 +144,13 @@ type wirePR struct {
 			} `json:"commit"`
 		} `json:"nodes"`
 	} `json:"commits"`
+}
+
+// mapLightChange maps a node selected with lightFields: checks were not fetched.
+func mapLightChange(repo forge.RepoRef, w wirePR) forge.Change {
+	c := mapChange(repo, w)
+	c.Checks = forge.Checks{Omitted: true}
+	return c
 }
 
 func mapChange(repo forge.RepoRef, w wirePR) forge.Change {

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -168,7 +169,7 @@ func TestGetManyBatchesRepoGroupsIntoOnePost(t *testing.T) {
 
 func TestGetManyChunksAtMaxBatch(t *testing.T) {
 	p, fake := newProvider(t, aliasedResponse)
-	if got := p.Capabilities(); got != (forge.Capabilities{Events: false, ConditionalRequests: true, MaxBatch: 50}) {
+	if got := p.Capabilities(); got != (forge.Capabilities{Events: false, ConditionalRequests: true, MaxBatch: 50, MaxChecksBatch: 20}) {
 		t.Fatalf("Capabilities = %+v", got)
 	}
 	var refs []forge.ChangeRef
@@ -176,7 +177,7 @@ func TestGetManyChunksAtMaxBatch(t *testing.T) {
 		refs = append(refs, forge.ChangeRef{Repo: alpha, Number: n})
 	}
 
-	got, err := p.GetMany(context.Background(), refs, forge.FetchOptions{Checks: true})
+	got, err := p.GetMany(context.Background(), refs, forge.FetchOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,6 +202,102 @@ func TestGetManyChunksAtMaxBatch(t *testing.T) {
 		if !ok || f.Err != nil || f.Change.Number != ref.Number {
 			t.Errorf("%v: got %+v ok=%v", ref, f, ok)
 		}
+	}
+}
+
+func TestGetManyChecksChunksAtMaxChecksBatch(t *testing.T) {
+	p, fake := newProvider(t, aliasedResponse)
+	var refs []forge.ChangeRef
+	for n := 1; n <= 45; n++ {
+		refs = append(refs, forge.ChangeRef{Repo: alpha, Number: n})
+	}
+
+	got, err := p.GetMany(context.Background(), refs, forge.FetchOptions{Checks: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	posts := fake.posts()
+	if len(posts) != 3 {
+		t.Fatalf("POSTs = %d, want 3", len(posts))
+	}
+	for _, post := range posts {
+		if n := len(prAlias.FindAllString(post.Query, -1)); n > 20 {
+			t.Errorf("chunk has %d selections, want <= 20", n)
+		}
+		if !strings.Contains(post.Query, "statusCheckRollup") {
+			t.Errorf("checks chunk lacks statusCheckRollup:\n%s", post.Query)
+		}
+	}
+	for _, ref := range refs {
+		if f := got[ref]; f.Err != nil || f.Change.Checks.Omitted {
+			t.Errorf("%v: got %+v", ref, f)
+		}
+	}
+}
+
+func TestGetManyLightOmitsRollup(t *testing.T) {
+	p, fake := newProvider(t, aliasedResponse)
+	var refs []forge.ChangeRef
+	for n := 1; n <= 45; n++ {
+		refs = append(refs, forge.ChangeRef{Repo: alpha, Number: n})
+	}
+
+	got, err := p.GetMany(context.Background(), refs, forge.FetchOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	posts := fake.posts()
+	if len(posts) != 1 {
+		t.Fatalf("POSTs = %d, want 1", len(posts))
+	}
+	for _, bad := range []string{"statusCheckRollup", "commits(last:1)"} {
+		if strings.Contains(posts[0].Query, bad) {
+			t.Errorf("light query contains %q", bad)
+		}
+	}
+	for _, ref := range refs {
+		if f := got[ref]; f.Err != nil || !reflect.DeepEqual(f.Change.Checks, forge.Checks{Omitted: true}) {
+			t.Errorf("%v: got %+v", ref, f)
+		}
+	}
+}
+
+func TestListQueriesSelectNoRollup(t *testing.T) {
+	serve := func(name string) func(http.ResponseWriter, gqlRequest, int) { return serveFixture(name, t) }
+	cases := []struct {
+		name string
+		file string
+		call func(p *Provider) ([]forge.Change, error)
+	}{
+		{"ListOpen", "list_page2.json", func(p *Provider) ([]forge.Change, error) { return p.ListOpen(context.Background(), alpha) }},
+		{"ByBranch", "bybranch.json", func(p *Provider) ([]forge.Change, error) {
+			return p.ByBranch(context.Background(), alpha, "feat/x")
+		}},
+		{"Search", "search.json", func(p *Provider) ([]forge.Change, error) { return p.Search(context.Background(), "q", 10) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p, fake := newProvider(t, serve(tc.file))
+			got, err := tc.call(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) == 0 {
+				t.Fatal("no changes")
+			}
+			for _, post := range fake.posts() {
+				if strings.Contains(post.Query, "statusCheckRollup") {
+					t.Errorf("query selects statusCheckRollup:\n%s", post.Query)
+				}
+			}
+			for _, c := range got {
+				if !c.Checks.Omitted {
+					t.Errorf("#%d Checks = %+v, want Omitted", c.Number, c.Checks)
+				}
+			}
+		})
 	}
 }
 
@@ -519,7 +616,7 @@ func TestListOpenPaginates(t *testing.T) {
 	if want := []int{12, 9, 3, 1}; !slices.Equal(numbers, want) {
 		t.Errorf("numbers = %v, want %v", numbers, want)
 	}
-	if got[0].Checks.Rollup != forge.RollupPass || got[0].ReviewDecision != forge.ReviewRequired {
+	if !got[0].Checks.Omitted || got[0].ReviewDecision != forge.ReviewRequired {
 		t.Errorf("first change = %+v", got[0])
 	}
 }

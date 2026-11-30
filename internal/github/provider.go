@@ -22,6 +22,7 @@ const (
 	defaultGraphQLURL = "https://api.github.com/graphql"
 	defaultRESTURL    = "https://api.github.com"
 	maxBatch          = 50
+	maxChecksBatch    = 20
 	maxErrBody        = 200
 )
 
@@ -78,7 +79,7 @@ func New(o Options) *Provider {
 }
 
 func (p *Provider) Capabilities() forge.Capabilities {
-	return forge.Capabilities{Events: false, ConditionalRequests: true, MaxBatch: maxBatch}
+	return forge.Capabilities{Events: false, ConditionalRequests: true, MaxBatch: maxBatch, MaxChecksBatch: maxChecksBatch}
 }
 
 // tokenCache memoizes the token; both transports share one so a 401 refresh
