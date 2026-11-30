@@ -95,8 +95,9 @@ func (c *Cache) LoadSnapshot(path string) error {
 	for _, sc := range snap.Changes {
 		if c.changes[sc.Key] == nil {
 			e := &changeEntry{val: sc.Value, ok: sc.OK, fetchedAt: sc.FetchedAt, fullAt: sc.FetchedAt, loadedAt: now}
-			if !sc.Value.Checks.Omitted {
+			if sc.OK && !sc.Value.Checks.Omitted {
 				e.checksAt, e.checksFullAt = sc.FetchedAt, sc.FetchedAt
+				e.baseRollup, e.baseSHA, e.hasBase = sc.Value.Checks.Rollup, sc.Value.Head.SHA, true
 			}
 			c.changes[sc.Key] = e
 		}

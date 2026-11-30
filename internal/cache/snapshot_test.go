@@ -269,3 +269,21 @@ func TestSnapshotLoadSetsChecksAt(t *testing.T) {
 		t.Fatalf("rollup = %q, want pass", got)
 	}
 }
+
+func TestSnapshotLoadSeedsCheckEventBaseline(t *testing.T) {
+	c, clk, fake := newTestCache(t)
+	a := withSHA(openChange(repoA, 1), "a")
+	fake.SetChanges(repoA, []forge.Change{a})
+	k := forge.ChangeKey(repoA, 1)
+	mustRead(t, c, k, ReadOpts{Checks: true})
+	path := saveSnapshot(t, c)
+
+	c2 := newPeerCache(clk, fake)
+	if err := c2.LoadSnapshot(path); err != nil {
+		t.Fatalf("LoadSnapshot: %v", err)
+	}
+	ch, _ := mustSubscribe(t, c2, Filter{Repo: repoA, Types: checkTypes})
+	fake.SetChanges(repoA, []forge.Change{withRollup(a, forge.RollupFail)})
+	mustRead(t, c2, k, checksRead(0))
+	wantEventTypes(t, ch, forge.EventChecksCompleted)
+}
