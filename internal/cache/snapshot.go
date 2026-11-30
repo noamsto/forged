@@ -39,9 +39,15 @@ func (c *Cache) SaveSnapshot(path string) error {
 	snap := snapshot{Version: snapshotVersion}
 	c.mu.Lock()
 	for k, e := range c.changes {
-		if !e.fetchedAt.IsZero() {
-			snap.Changes = append(snap.Changes, snapChange{Key: k, Value: e.val, OK: e.ok, FetchedAt: e.fetchedAt})
+		if e.fetchedAt.IsZero() {
+			continue
 		}
+		v := e.val
+		if e.checksAt.IsZero() {
+			// A load takes present checks as fetched at FetchedAt; these are not to be served.
+			v.Checks = forge.Checks{Omitted: true}
+		}
+		snap.Changes = append(snap.Changes, snapChange{Key: k, Value: v, OK: e.ok, FetchedAt: e.fetchedAt})
 	}
 	for k, e := range c.lists {
 		if !e.listFetchedAt.IsZero() {

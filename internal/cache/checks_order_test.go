@@ -307,3 +307,42 @@ func TestLateChecksTransitionResetsQuietLevel(t *testing.T) {
 		t.Fatalf("quiet level = %d after a late checks transition, want 0", q)
 	}
 }
+
+func TestChecksFetchStartedBeforeListInvalidateNeverServed(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		list forge.Key
+	}{
+		{"repo-open", forge.RepoOpen(repoA)},
+		{"by-branch", forge.ByBranch(repoA, "feat")},
+		{"query", forge.Query("github", "q", 10)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, clk, fake, g := newGatedCache()
+			k := forge.ChangeKey(repoA, 1)
+			pending := withRollup(withBranch(withSHA(openChange(repoA, 1), "a"), "feat"), forge.RollupPending)
+			fake.SetChanges(repoA, []forge.Change{pending})
+			fake.SetSearch("q", []forge.Change{pending})
+			mustRead(t, c, k, checksRead(0))
+			mustRead(t, c, tc.list, ReadOpts{}) // Invalidate touches only the members a list holds
+
+			gt := g.hold(callChecks)
+			read := readAsync(c, k, checksRead(0))
+			<-gt.entered
+			clk.Advance(time.Second)
+			failed := withRollup(pending, forge.RollupFail)
+			fake.SetChanges(repoA, []forge.Change{failed})
+			fake.SetSearch("q", []forge.Change{failed})
+			mustInvalidate(t, c, tc.list)
+			n := fake.Calls("GetMany")
+			close(gt.release)
+
+			wantRollup(t, <-read, forge.RollupFail)
+			res := mustRead(t, c, k, checksRead(time.Hour))
+			if got := res.Changes[0].Checks.Rollup; got != forge.RollupFail {
+				t.Fatalf("follow-up rollup = %s, want fail", got)
+			}
+			wantChecksFetch(t, fake, n)
+		})
+	}
+}
