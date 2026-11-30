@@ -291,7 +291,7 @@ func (c *Cache) fetchMembers(ctx context.Context, name string, k forge.Key, refs
 // maxAge > 0 read may return while a background refresh runs. Negative,
 // invalidated (zero fetchedAt) and last-refresh-failed entries are not served,
 // so a persistent upstream error reaches the caller; a checks read also needs
-// checks present. Requires c.mu.
+// checks present and not invalidated (zero checksAt). Requires c.mu.
 func (c *Cache) servableStale(k forge.Key, maxAge time.Duration, checks bool) bool {
 	if maxAge <= 0 {
 		return false
@@ -304,14 +304,15 @@ func (c *Cache) servableStale(k forge.Key, maxAge time.Duration, checks bool) bo
 		// A dropped or evicted member would vanish from the served list.
 		for _, r := range e.refs {
 			if m := c.changes[forge.ChangeKey(r.Repo, r.Number)]; m == nil || !m.ok || m.fetchedAt.IsZero() ||
-				checks && m.val.Checks.Omitted {
+				checks && (m.val.Checks.Omitted || m.checksAt.IsZero()) {
 				return false
 			}
 		}
 		return true
 	}
 	e := c.changes[k]
-	return e != nil && e.ok && !e.fetchedAt.IsZero() && !blocksStale(e.lastErr) && (!checks || !e.val.Checks.Omitted)
+	return e != nil && e.ok && !e.fetchedAt.IsZero() && !blocksStale(e.lastErr) &&
+		(!checks || !e.val.Checks.Omitted && !e.checksAt.IsZero())
 }
 
 // blocksStale reports whether a recorded fetch error stops stale serving. A

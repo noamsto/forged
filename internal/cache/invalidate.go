@@ -11,6 +11,7 @@ import (
 // stored. Invalidating a change marks it hot for HotHold and its cached
 // conversation stale; invalidating a repo-open list does that to every cached
 // entry of the repo, and a by-branch list to the changes it currently holds.
+// A list also stales those changes' checks, as its light refetch carries them.
 func (c *Cache) Invalidate(ctx context.Context, k forge.Key) error {
 	name, err := c.provider(k)
 	if err != nil {
@@ -35,7 +36,7 @@ func (c *Cache) Invalidate(ctx context.Context, k forge.Key) error {
 	case k.Kind == forge.KindRepoOpen:
 		for ck, e := range c.changes {
 			if ck.Repo == k.Repo {
-				e.fetchedAt, e.checksAt = time.Time{}, time.Time{}
+				e.fetchedAt, e.checksAt, e.checksFullAt = time.Time{}, time.Time{}, time.Time{}
 				e.staleConv()
 			}
 		}
@@ -44,6 +45,7 @@ func (c *Cache) Invalidate(ctx context.Context, k forge.Key) error {
 			l.dormant, l.emptyStreak = false, 0
 			for _, ref := range l.refs {
 				if e := c.changes[forge.ChangeKey(ref.Repo, ref.Number)]; e != nil {
+					e.checksAt, e.checksFullAt = time.Time{}, time.Time{}
 					e.staleConv()
 				}
 			}

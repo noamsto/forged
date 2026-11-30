@@ -324,7 +324,7 @@ func (c *Cache) probe(ctx context.Context, name string, r forge.RepoRef, rp *rep
 				continue
 			}
 			e.fetchedAt, e.backoff = now, 0
-			if e.ok && !e.val.Checks.Omitted {
+			if e.ok && !e.val.Checks.Omitted && !e.checksAt.IsZero() {
 				e.checksAt = now
 			}
 		}
