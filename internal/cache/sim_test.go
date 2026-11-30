@@ -131,7 +131,7 @@ func simRun(t *testing.T) simResult {
 	o.BatchWindow = 0
 	c := New(map[string]forge.Provider{provKey: sp}, o)
 
-	var changes []forge.Change
+	changes := make([]forge.Change, 0, 38)
 	for i := 1; i <= 30; i++ {
 		changes = append(changes, withBranch(openChange(repoA, i), fmt.Sprintf("b%d", i)))
 	}
@@ -206,9 +206,7 @@ func simRun(t *testing.T) simResult {
 	res := simResult{calls: map[string]map[string]int{}, rollupNodes: simRollupNodes(fake, sp.listNodes), getManyCalls: fake.Calls("GetMany")}
 	for m, byClass := range sp.calls {
 		res.calls[m] = map[string]int{}
-		for cl, n := range byClass {
-			res.calls[m][cl] = n
-		}
+		maps.Copy(res.calls[m], byClass)
 	}
 	res.calls["GetMany"] = map[string]int{"hot-pr": 0, "open-pr": 0, "merged-pr": 0, "closed-pr": 0}
 	for _, refs := range fake.GetManyRefs() {
