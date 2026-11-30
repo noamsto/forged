@@ -49,8 +49,10 @@ type changeEntry struct {
 	checksAt     time.Time
 	checksFullAt time.Time
 	// checksStart orders racing check fetches as wroteStart orders values, as
-	// a later-started light fetch stores no checks; never after wroteStart,
-	// and zero after a snapshot load so a loaded entry accepts any.
+	// a later-started light fetch stores no checks; zero after a snapshot load
+	// so a loaded entry accepts any. A list Invalidate may set it past
+	// wroteStart: a fetch started in between then writes its value, checks
+	// included, while checksAt stays zero, so those checks are never served.
 	checksStart time.Time
 	// The rollup and head SHA of the last stored checks, the sole source of
 	// check events so they survive light fetches in between; cleared once
@@ -76,6 +78,12 @@ type changeEntry struct {
 func (e *changeEntry) staleConv() {
 	e.convAt = time.Time{}
 	e.convEpoch++
+}
+
+// staleChecks stops the checks counting as fresh, including those of a checks
+// fetch started before now.
+func (e *changeEntry) staleChecks(now time.Time) {
+	e.checksAt, e.checksFullAt, e.checksStart = time.Time{}, time.Time{}, now
 }
 
 // convStamp identifies the change state a conversation was fetched for.

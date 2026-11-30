@@ -307,3 +307,27 @@ func TestLateChecksTransitionResetsQuietLevel(t *testing.T) {
 		t.Fatalf("quiet level = %d after a late checks transition, want 0", q)
 	}
 }
+
+func TestChecksFetchStartedBeforeListInvalidateNeverServed(t *testing.T) {
+	c, clk, fake, g := newGatedCache()
+	k := forge.ChangeKey(repoA, 1)
+	pending := withRollup(withSHA(openChange(repoA, 1), "a"), forge.RollupPending)
+	fake.SetChanges(repoA, []forge.Change{pending})
+	mustRead(t, c, k, checksRead(0))
+
+	gt := g.hold(callChecks)
+	read := readAsync(c, k, checksRead(0))
+	<-gt.entered
+	clk.Advance(time.Second)
+	fake.SetChanges(repoA, []forge.Change{withRollup(pending, forge.RollupFail)})
+	mustInvalidate(t, c, forge.RepoOpen(repoA))
+	n := fake.Calls("GetMany")
+	close(gt.release)
+
+	wantRollup(t, <-read, forge.RollupFail)
+	res := mustRead(t, c, k, checksRead(time.Hour))
+	if got := res.Changes[0].Checks.Rollup; got != forge.RollupFail {
+		t.Fatalf("follow-up rollup = %s, want fail", got)
+	}
+	wantChecksFetch(t, fake, n)
+}
