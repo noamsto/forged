@@ -80,11 +80,11 @@ func (c *Cache) changeTier(now time.Time, k forge.Key, e *changeEntry, members, 
 }
 
 // pollTimes returns the fetch and full-fetch times that schedule e: for a
-// present change whose checks are wanted, when its checks were fetched, as a
-// light refetch does not poll it. Requires c.mu.
+// present change whose checks are wanted, when its checks were revalidated
+// and really fetched, as a light refetch does not poll it. Requires c.mu.
 func (c *Cache) pollTimes(now time.Time, k forge.Key, e *changeEntry, checksMembers map[forge.ChangeRef]bool) (fetchedAt, fullAt time.Time, checks bool) {
 	if e.ok && c.checksWanted(now, k, checksMembers) {
-		return e.checksAt, e.checksAt, true
+		return e.checksAt, e.checksFullAt, true
 	}
 	return e.fetchedAt, e.fullAt, false
 }

@@ -203,3 +203,54 @@ func TestInvalidateReheatsDormantByBranch(t *testing.T) {
 		t.Fatalf("ByBranch calls = %d, want more than %d after Invalidate", got, n)
 	}
 }
+
+// heldChecksGetMany holds a checks GetMany, answered from its entry snapshot,
+// until release closes; light calls pass through.
+type heldChecksGetMany struct {
+	*forgetest.Fake
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (h heldChecksGetMany) GetMany(ctx context.Context, refs []forge.ChangeRef, o forge.FetchOptions) (map[forge.ChangeRef]forge.Fetched, error) {
+	got, err := h.Fake.GetMany(ctx, refs, o)
+	if o.Checks {
+		close(h.entered)
+		<-h.release
+	}
+	return got, err
+}
+
+func TestChecksFetchAdoptedPastLaterStartedLightList(t *testing.T) {
+	clk := clock.NewFake(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC))
+	fake := forgetest.New()
+	held := heldChecksGetMany{Fake: fake, entered: make(chan struct{}), release: make(chan struct{})}
+	o := DefaultOptions()
+	o.Clock = clk
+	o.BatchWindow = 0
+	c := New(map[string]forge.Provider{provKey: held}, o)
+	fake.SetChanges(repoA, []forge.Change{withRollup(openChange(repoA, 1), forge.RollupFail)})
+	k := forge.ChangeKey(repoA, 1)
+
+	type readResult struct {
+		res Result
+		err error
+	}
+	checksDone := make(chan readResult, 1)
+	go func() {
+		res, err := c.Read(context.Background(), k, checksRead(0))
+		checksDone <- readResult{res, err}
+	}()
+	<-held.entered
+
+	clk.Advance(time.Second)
+	mustRead(t, c, forge.RepoOpen(repoA), maxAge(0))
+	close(held.release)
+	got := <-checksDone
+	if got.err != nil {
+		t.Fatalf("checks Read: %v", got.err)
+	}
+	if ch := got.res.Changes[0].Checks; ch.Omitted || ch.Rollup != forge.RollupFail {
+		t.Fatalf("checks = %+v, want the fetched fail rollup", ch)
+	}
+}

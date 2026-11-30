@@ -43,9 +43,11 @@ type changeEntry struct {
 	hotUntil   time.Time
 	focusUntil time.Time
 	// checksUntil: a read asked for checks within LeaseTTL. checksAt is when
-	// the stored checks were fetched; zero when there are none to serve.
-	checksUntil time.Time
-	checksAt    time.Time
+	// the stored checks were fetched or revalidated; zero when there are none
+	// to serve. checksFullAt is when they were last really fetched.
+	checksUntil  time.Time
+	checksAt     time.Time
+	checksFullAt time.Time
 	// The rollup and head SHA of the last stored value with checks, so check
 	// events survive light fetches in between; cleared once checks go unwanted.
 	baseRollup forge.Rollup
@@ -754,8 +756,8 @@ func (c *Cache) staleDropped(start time.Time, r forge.RepoRef, open []forge.Chan
 // store writes changes fetched by a call started at start through to their
 // change entries and emits the events of each change that had a previous
 // value; every fetch path applies its results here. An entry a later-started
-// fetch already wrote keeps that newer value. It returns the refs whose
-// stored value changed. Requires c.mu.
+// fetch already wrote keeps that newer value, gaining only checks it omitted.
+// It returns the refs whose stored value changed. Requires c.mu.
 func (c *Cache) store(start, now time.Time, changes []forge.Change) map[forge.ChangeRef]bool {
 	changed := map[forge.ChangeRef]bool{}
 	var members map[forge.ChangeRef]bool // computed on first need
@@ -763,19 +765,20 @@ func (c *Cache) store(start, now time.Time, changes []forge.Change) map[forge.Ch
 		k := forge.ChangeKey(ch.Repo, ch.Number)
 		e := c.changeEntry(k)
 		if start.Before(e.wroteStart) {
+			c.adoptChecks(now, e, ch)
 			continue
 		}
 		prev, hadPrev := e.val, e.ok
-		checksAt, carried := now, false
+		checksAt, checksFullAt, carried := now, now, false
 		var events []forge.ChangeEvent
 		if ch.Checks.Omitted {
-			checksAt = time.Time{}
+			checksAt, checksFullAt = time.Time{}, time.Time{}
 			if members == nil {
 				members = c.checksMembers(now)
 			}
 			wanted := c.checksWanted(now, k, members)
 			if wanted && hadPrev && !prev.Checks.Omitted && prev.Head.SHA == ch.Head.SHA {
-				ch.Checks, checksAt, carried = prev.Checks, e.checksAt, true
+				ch.Checks, checksAt, checksFullAt, carried = prev.Checks, e.checksAt, e.checksFullAt, true
 			}
 			if !wanted {
 				e.hasBase = false
@@ -787,7 +790,7 @@ func (c *Cache) store(start, now time.Time, changes []forge.Change) map[forge.Ch
 			e.baseRollup, e.baseSHA, e.hasBase = ch.Checks.Rollup, ch.Head.SHA, true
 		}
 		e.val, e.ok, e.fetchedAt, e.fullAt, e.wroteStart = ch, true, now, now, start
-		e.checksAt = checksAt
+		e.checksAt, e.checksFullAt = checksAt, checksFullAt
 		e.lastErr, e.backoff = nil, 0
 		if hadPrev {
 			events = append(events, forge.Diff(prev, ch)...)
@@ -809,6 +812,21 @@ func (c *Cache) store(start, now time.Time, changes []forge.Change) map[forge.Ch
 	return changed
 }
 
+// adoptChecks takes the checks of ch, fetched by a call a later-started light
+// fetch overtook, when e holds that light value for the same head; nothing
+// else of ch is newer than e. Requires c.mu.
+func (c *Cache) adoptChecks(now time.Time, e *changeEntry, ch forge.Change) {
+	if ch.Checks.Omitted || !e.ok || !e.val.Checks.Omitted || e.val.Head.SHA != ch.Head.SHA {
+		return
+	}
+	e.val.Checks = ch.Checks
+	e.checksAt, e.checksFullAt = now, now
+	if e.hasBase {
+		c.emit(now, forge.DiffChecks(e.baseRollup, e.baseSHA, e.val))
+	}
+	e.baseRollup, e.baseSHA, e.hasBase = e.val.Checks.Rollup, e.val.Head.SHA, true
+}
+
 // storeNegative records a definitive absence found by a call started at
 // start, unless a later-started fetch already wrote the entry. Requires c.mu.
 func (c *Cache) storeNegative(start, now time.Time, ref forge.ChangeRef) {
@@ -818,7 +836,7 @@ func (c *Cache) storeNegative(start, now time.Time, ref forge.ChangeRef) {
 	}
 	e.q = quieter(e.q, !e.negative())
 	e.val, e.ok, e.fetchedAt, e.fullAt, e.wroteStart = forge.Change{}, false, now, now, start
-	e.checksAt = time.Time{}
+	e.checksAt, e.checksFullAt = time.Time{}, time.Time{}
 	e.lastErr, e.backoff = nil, 0
 	e.conv, e.convAt = nil, time.Time{}
 }

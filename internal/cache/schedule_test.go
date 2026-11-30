@@ -721,3 +721,33 @@ func TestSchedKeepsChecksFreshForChecksReader(t *testing.T) {
 	}
 	t.Fatalf("GetMany calls = %v %v, want a scheduled checks fetch of #1", refs, opts)
 }
+
+func TestSchedWarmMaxAgeRefetchesChecksWhileProbeUnchanged(t *testing.T) {
+	c, clk, fake := newTestCache(t, withLease(time.Hour))
+	open := openChange(repoA, 1)
+	fake.SetChanges(repoA, []forge.Change{open})
+	k := forge.ChangeKey(repoA, 1)
+	mustRead(t, c, k, ReadOpts{Checks: true})
+	n := fake.Calls("GetMany")
+	fake.SetProbe(repoA, false)
+	fake.SetChanges(repoA, []forge.Change{withRollup(open, forge.RollupFail)})
+
+	for i := range 15 {
+		if i%5 == 0 {
+			mustRead(t, c, k, checksRead(time.Hour))
+		}
+		tick(c, clk, 2*time.Minute)
+	}
+	refs, opts := fake.GetManyRefs(), fake.GetManyOptions()
+	want := []forge.ChangeRef{{Repo: repoA, Number: 1}}
+	fetched := false
+	for i := n; i < len(refs); i++ {
+		fetched = fetched || opts[i].Checks && slices.Equal(refs[i], want)
+	}
+	if !fetched {
+		t.Fatalf("GetMany calls after the read = %v %v, want a WarmMaxAge checks fetch of #1", refs[n:], opts[n:])
+	}
+	if got := mustRead(t, c, k, checksRead(time.Hour)).Changes[0].Checks.Rollup; got != forge.RollupFail {
+		t.Fatalf("rollup = %s, want fail", got)
+	}
+}
