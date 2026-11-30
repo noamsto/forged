@@ -186,6 +186,13 @@ func (c *Cache) Viewer(ctx context.Context, repo forge.RepoRef) (string, error) 
 		return "", rl
 	}
 	return flightValue(ctx, c, "viewer:"+name, c.o.FetchTimeout, func(fctx context.Context) (string, error) {
+		// A flight can start after an earlier one has already stored the login.
+		c.mu.Lock()
+		cached, ok := c.viewers[name]
+		c.mu.Unlock()
+		if ok {
+			return cached, nil
+		}
 		end := c.meter.begin(name, "Viewer")
 		login, err := vp.Viewer(fctx)
 		end()
