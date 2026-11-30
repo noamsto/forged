@@ -41,6 +41,7 @@ type changeEntry struct {
 	loadedAt   time.Time // snapshot load time: delays eviction without leasing
 	hotUntil   time.Time
 	focusUntil time.Time
+	q          int // quiet level: consecutive fetches that did not change the entry
 	poll
 	lastErr error
 
@@ -86,6 +87,7 @@ type listEntry struct {
 	// scheduler leaves it alone until it is re-heated.
 	dormant     bool
 	emptyStreak int
+	q           int // quiet level: consecutive fetches that did not change the list
 	poll
 	lastErr error
 }
@@ -283,15 +285,29 @@ func (c *Cache) touch(k forge.Key, focus bool) {
 		lapsed := !c.leased(now, e.lastRead)
 		e.lastRead = now
 		if lapsed || focus {
-			e.dormant, e.emptyStreak = false, 0
+			e.dormant, e.emptyStreak, e.q = false, 0, 0
 		}
 		return
 	}
 	e := c.changeEntry(k)
+	lapsed := !c.leased(now, e.lastRead)
 	e.lastRead = now
+	if lapsed || focus {
+		e.q = 0
+	}
 	if focus {
 		e.focusUntil = now.Add(c.o.LeaseTTL)
 	}
+}
+
+const maxQuiet = 3
+
+// quieter returns the quiet level after a successful fetch at level q.
+func quieter(q int, changed bool) int {
+	if changed {
+		return 0
+	}
+	return min(q+1, maxQuiet)
 }
 
 func (c *Cache) batcher(name string) *batcher {
@@ -513,7 +529,7 @@ func (c *Cache) fetchList(ctx context.Context, name string, k forge.Key) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.o.Clock.Now()
-	c.store(start, now, changes)
+	changed := c.store(start, now, changes)
 	refs := make([]forge.ChangeRef, len(changes))
 	for i, ch := range changes {
 		refs[i] = forge.ChangeRef{Repo: ch.Repo, Number: ch.Number}
@@ -525,6 +541,7 @@ func (c *Cache) fetchList(ctx context.Context, name string, k forge.Key) error {
 	if start.Before(e.wroteStart) {
 		return nil
 	}
+	e.q = quieter(e.q, e.fullAt.IsZero() || len(changed) > 0 || !slices.Equal(e.refs, refs))
 	e.refs = refs
 	e.listFetchedAt, e.fullAt, e.wroteStart = now, now, start
 	e.backoff, e.lastErr = 0, nil
@@ -564,8 +581,10 @@ func (c *Cache) staleDropped(start time.Time, r forge.RepoRef, open []forge.Chan
 // store writes changes fetched by a call started at start through to their
 // change entries and emits the events of each change that had a previous
 // value; every fetch path applies its results here. An entry a later-started
-// fetch already wrote keeps that newer value. Requires c.mu.
-func (c *Cache) store(start, now time.Time, changes []forge.Change) {
+// fetch already wrote keeps that newer value. It returns the refs whose
+// stored value changed. Requires c.mu.
+func (c *Cache) store(start, now time.Time, changes []forge.Change) map[forge.ChangeRef]bool {
+	changed := map[forge.ChangeRef]bool{}
 	for _, ch := range changes {
 		e := c.changeEntry(forge.ChangeKey(ch.Repo, ch.Number))
 		if start.Before(e.wroteStart) {
@@ -574,10 +593,18 @@ func (c *Cache) store(start, now time.Time, changes []forge.Change) {
 		prev, hadPrev := e.val, e.ok
 		e.val, e.ok, e.fetchedAt, e.fullAt, e.wroteStart = ch, true, now, now, start
 		e.lastErr, e.backoff = nil, 0
+		var events []forge.ChangeEvent
 		if hadPrev {
-			c.emit(now, forge.Diff(prev, ch))
+			events = forge.Diff(prev, ch)
+			c.emit(now, events)
+		}
+		diff := !hadPrev || len(events) > 0 || !prev.UpdatedAt.Equal(ch.UpdatedAt)
+		e.q = quieter(e.q, diff)
+		if diff {
+			changed[forge.ChangeRef{Repo: ch.Repo, Number: ch.Number}] = true
 		}
 	}
+	return changed
 }
 
 // storeNegative records a definitive absence found by a call started at
@@ -587,6 +614,7 @@ func (c *Cache) storeNegative(start, now time.Time, ref forge.ChangeRef) {
 	if start.Before(e.wroteStart) {
 		return
 	}
+	e.q = quieter(e.q, !e.negative())
 	e.val, e.ok, e.fetchedAt, e.fullAt, e.wroteStart = forge.Change{}, false, now, now, start
 	e.lastErr, e.backoff = nil, 0
 	e.conv, e.convAt = nil, time.Time{}

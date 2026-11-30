@@ -368,6 +368,8 @@ func TestSchedQueryRefetchesEveryWarmInterval(t *testing.T) {
 	tick(c, clk, time.Second)
 	wantCalls(t, fake, "Search", 2)
 	tick(c, clk, 2*time.Minute)
+	wantCalls(t, fake, "Search", 2)
+	tick(c, clk, 2*time.Minute)
 	wantCalls(t, fake, "Search", 3)
 }
 
@@ -519,4 +521,76 @@ func TestSchedDormantClearsWhenOpenPRAppears(t *testing.T) {
 	if got := fake.Calls("ByBranch"); got <= n {
 		t.Fatalf("ByBranch calls = %d, want more than %d once a PR is open", got, n)
 	}
+}
+
+// listOpenGaps ticks every minute for total and returns the minutes between
+// successive ListOpen calls, starting from the last call before it began.
+func listOpenGaps(c *Cache, clk *clock.Fake, fake *forgetest.Fake, total time.Duration, at func(minute int)) []int {
+	var gaps []int
+	last, calls := 0, fake.Calls("ListOpen")
+	for m := 1; m <= int(total/time.Minute); m++ {
+		tick(c, clk, time.Minute)
+		if got := fake.Calls("ListOpen"); got > calls {
+			gaps = append(gaps, m-last)
+			last, calls = m, got
+			if at != nil {
+				at(m)
+			}
+		}
+	}
+	return gaps
+}
+
+func TestSchedQuietBackoffWidensWarmInterval(t *testing.T) {
+	c, clk, fake := newTestCache(t, withLease(time.Hour))
+	fake.SetChanges(repoA, []forge.Change{openChange(repoA, 1)})
+	mustRead(t, c, forge.RepoOpen(repoA), ReadOpts{})
+	fake.SetProbe(repoA, true)
+
+	gaps := listOpenGaps(c, clk, fake, 40*time.Minute, nil)
+	if want := []int{2, 4, 8, 10, 10}; !slices.Equal(gaps, want) {
+		t.Fatalf("ListOpen gaps = %v minutes, want %v", gaps, want)
+	}
+}
+
+func TestSchedQuietBackoffResetsOnChange(t *testing.T) {
+	c, clk, fake := newTestCache(t, withLease(time.Hour))
+	fake.SetChanges(repoA, []forge.Change{openChange(repoA, 1)})
+	mustRead(t, c, forge.RepoOpen(repoA), ReadOpts{})
+	fake.SetProbe(repoA, true)
+
+	fetches := 0
+	gaps := listOpenGaps(c, clk, fake, 26*time.Minute, func(int) {
+		if fetches++; fetches == 3 {
+			ch := withTitle(openChange(repoA, 1), "new")
+			ch.UpdatedAt = clk.Now() // an edit bumps UpdatedAt; Diff has no title event
+			fake.SetChanges(repoA, []forge.Change{ch})
+		}
+		if fetches == 4 {
+			res := mustRead(t, c, forge.RepoOpen(repoA), maxAge(time.Hour))
+			if got := byNumber(t, res, 1).Title; got != "new" {
+				t.Fatalf("title = %q after refetch, want new", got)
+			}
+		}
+	})
+	if want := []int{2, 4, 8, 10, 2}; !slices.Equal(gaps, want) {
+		t.Fatalf("ListOpen gaps = %v minutes, want %v", gaps, want)
+	}
+}
+
+func TestSchedProbeChangedRefetchesOnlyDueMembers(t *testing.T) {
+	c, clk, fake := newTestCache(t, withLease(time.Hour))
+	fake.SetChanges(repoA, []forge.Change{withBranch(openChange(repoA, 1), "b1")})
+	mustRead(t, c, forge.RepoOpen(repoA), ReadOpts{})
+	clk.Advance(time.Minute)
+	mustRead(t, c, forge.ByBranch(repoA, "b1"), ReadOpts{})
+	fake.SetProbe(repoA, true)
+
+	tick(c, clk, time.Minute)
+	wantCalls(t, fake, "ListOpen", 2)
+	wantCalls(t, fake, "ByBranch", 1)
+
+	tick(c, clk, time.Minute)
+	wantCalls(t, fake, "ListOpen", 2)
+	wantCalls(t, fake, "ByBranch", 2)
 }

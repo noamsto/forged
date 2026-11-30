@@ -41,6 +41,10 @@ const (
 
 func (c *Cache) leased(now, lastRead time.Time) bool { return now.Sub(lastRead) < c.o.LeaseTTL }
 
+// warmInterval is the warm poll interval of an entry at quiet level q: it
+// doubles per quiet fetch, capped at WarmMaxAge.
+func (c *Cache) warmInterval(q int) time.Duration { return min(c.o.WarmInterval<<q, c.o.WarmMaxAge) }
+
 // leasedMembers returns the members of every leased list; they count as
 // leased themselves. Requires c.mu.
 func (c *Cache) leasedMembers(now time.Time) map[forge.ChangeRef]bool {
@@ -165,13 +169,13 @@ func (c *Cache) plan(now time.Time) map[string]*tickPlan {
 		}
 		switch {
 		case k.Kind == forge.KindQuery:
-			if !e.due(now, e.listFetchedAt, c.o.WarmInterval) {
+			if !e.due(now, e.listFetchedAt, c.warmInterval(e.q)) {
 				continue
 			}
 		case !e.due(now, e.fullAt, c.o.WarmMaxAge):
 			rp := tp.repo(k.Repo)
 			rp.lists = append(rp.lists, k)
-			rp.due = rp.due || e.due(now, e.listFetchedAt, c.o.WarmInterval)
+			rp.due = rp.due || e.due(now, e.listFetchedAt, c.warmInterval(e.q))
 			continue
 		}
 		tp.lists = append(tp.lists, k)
@@ -209,7 +213,7 @@ func (c *Cache) plan(now time.Time) map[string]*tickPlan {
 		default:
 			rp := tp.repo(k.Repo)
 			rp.changes = append(rp.changes, ref)
-			rp.due = rp.due || e.due(now, e.fetchedAt, c.o.WarmInterval)
+			rp.due = rp.due || e.due(now, e.fetchedAt, c.warmInterval(e.q))
 		}
 	}
 	return plans
@@ -264,8 +268,9 @@ func (c *Cache) pollList(ctx context.Context, name string, k forge.Key) {
 	}
 }
 
-// probe asks whether r changed: changed refetches its warm set, unchanged
-// revalidates it (hot changes excepted, as the probe cannot see their state).
+// probe asks whether r changed: changed refetches the parts of its warm set due
+// their effective interval since their last real fetch, unchanged revalidates
+// all of it (hot changes excepted, as the probe cannot see their state).
 func (c *Cache) probe(ctx context.Context, name string, r forge.RepoRef, rp *repoPlan) {
 	if c.isPaused(name) {
 		return
@@ -310,14 +315,21 @@ func (c *Cache) probe(ctx context.Context, name string, r forge.RepoRef, rp *rep
 		c.mu.Unlock()
 		return
 	}
+	var lists []forge.Key
+	for _, k := range rp.lists {
+		if e := c.lists[k]; e != nil && e.due(now, e.fullAt, c.warmInterval(e.q)) {
+			lists = append(lists, k)
+		}
+	}
 	c.mu.Unlock()
 
-	for _, k := range rp.lists {
+	for _, k := range lists {
 		c.pollList(ctx, name, k)
 	}
 	c.mu.Lock()
+	now = c.o.Clock.Now()
 	inLists := map[forge.ChangeRef]bool{}
-	for _, k := range rp.lists {
+	for _, k := range lists {
 		if e := c.lists[k]; e != nil {
 			for _, ref := range e.refs {
 				inLists[ref] = true
@@ -326,7 +338,11 @@ func (c *Cache) probe(ctx context.Context, name string, r forge.RepoRef, rp *rep
 	}
 	refs := map[forge.ChangeRef]time.Duration{}
 	for _, ref := range rp.changes {
-		if !inLists[ref] {
+		e := c.changes[forge.ChangeKey(ref.Repo, ref.Number)]
+		if e == nil || inLists[ref] {
+			continue
+		}
+		if e.fetchedAt.IsZero() || e.due(now, e.fullAt, c.warmInterval(e.q)) {
 			refs[ref] = c.o.WarmInterval
 		}
 	}

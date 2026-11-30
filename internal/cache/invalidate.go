@@ -23,9 +23,13 @@ func (c *Cache) Invalidate(ctx context.Context, k forge.Key) error {
 	}
 	now := c.o.Clock.Now()
 	c.touch(k, false)
+	if k.IsList() {
+		c.listEntry(k).q = 0
+	}
 	switch {
 	case !k.IsList():
 		e := c.changeEntry(k)
+		e.q = 0
 		e.hotUntil = now.Add(c.o.HotHold)
 		e.staleConv()
 	case k.Kind == forge.KindRepoOpen:
