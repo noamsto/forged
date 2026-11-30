@@ -3,6 +3,7 @@ package forge_test
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -191,6 +192,61 @@ func TestDiff(t *testing.T) {
 			t.Errorf("order = %v, want %v", types, want)
 		}
 	})
+}
+
+func TestDiffChecksMatchesDiffCheckRules(t *testing.T) {
+	withRollup := func(r forge.Rollup, sha string) forge.Change {
+		return with(func(c *forge.Change) { c.Checks.Rollup = r; c.Head.SHA = sha })
+	}
+	tests := []struct {
+		name     string
+		old, cur forge.Change
+	}{
+		{"pass to pending", withRollup(forge.RollupPass, "aaa"), withRollup(forge.RollupPending, "aaa")},
+		{"fail to pending", withRollup(forge.RollupFail, "aaa"), withRollup(forge.RollupPending, "aaa")},
+		{"pending to pass", withRollup(forge.RollupPending, "aaa"), withRollup(forge.RollupPass, "aaa")},
+		{"pending to fail", withRollup(forge.RollupPending, "aaa"), withRollup(forge.RollupFail, "aaa")},
+		{"pass to pass same sha", withRollup(forge.RollupPass, "aaa"), withRollup(forge.RollupPass, "aaa")},
+		{"pass to pass new sha", withRollup(forge.RollupPass, "aaa"), withRollup(forge.RollupPass, "bbb")},
+		{"none to none", withRollup(forge.RollupNone, "aaa"), withRollup(forge.RollupNone, "bbb")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var want []forge.ChangeEvent
+			for _, e := range forge.Diff(tt.old, tt.cur) {
+				if strings.HasPrefix(string(e.Type), "checks.") {
+					want = append(want, e)
+				}
+			}
+			got := forge.DiffChecks(tt.old.Checks.Rollup, tt.old.Head.SHA, tt.cur)
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("DiffChecks = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestDiffSkipsCheckEventsWhenOmitted(t *testing.T) {
+	omitted := with(func(c *forge.Change) { c.Checks = forge.Checks{Omitted: true}; c.Head.SHA = "bbb" })
+	types := func(evs []forge.ChangeEvent) []forge.EventType {
+		var out []forge.EventType
+		for _, e := range evs {
+			out = append(out, e.Type)
+		}
+		return out
+	}
+
+	got := types(forge.Diff(baseChange(), omitted))
+	if want := []forge.EventType{forge.EventHeadChanged}; !reflect.DeepEqual(got, want) {
+		t.Errorf("pass to omitted: types = %v, want %v", got, want)
+	}
+
+	old := with(func(c *forge.Change) { c.Checks = forge.Checks{Omitted: true} })
+	for _, typ := range types(forge.Diff(old, baseChange())) {
+		if strings.HasPrefix(string(typ), "checks.") {
+			t.Errorf("omitted to pass emitted %s", typ)
+		}
+	}
 }
 
 func TestEventTypeValues(t *testing.T) {
