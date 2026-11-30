@@ -9,15 +9,14 @@ import (
 	"github.com/noamsto/forged/forge"
 )
 
-const changeFields = `id number url title author{__typename login ...on User{id name}} state isDraft headRefName headRefOid baseRefName mergeable mergeStateStatus reviewDecision createdAt updatedAt mergedAt closedAt isCrossRepository body additions deletions changedFiles baseRefOid mergeCommit{oid} ` +
+const changeFields = `id number url title author{__typename login ...on User{id name}} state isDraft headRefName headRefOid baseRefName mergeable mergeStateStatus reviewDecision createdAt updatedAt mergedAt closedAt isCrossRepository body additions deletions changedFiles baseRefOid mergeCommit{oid} stack{number size baseRefName} stackEntry{position} ` +
 	`labels(first:50){nodes{name color}} assignees(first:20){nodes{__typename login ...on User{id name}}} ` +
 	`latestReviews(first:20){pageInfo{hasNextPage} nodes{id author{__typename login ...on User{id name}} authorAssociation body state submittedAt commit{oid}}} ` +
 	`closingIssuesReferences(first:50){pageInfo{hasNextPage} nodes{id number url title state repository{id name owner{id login}}}} ` +
 	`autoMergeRequest{authorEmail commitBody commitHeadline mergeMethod enabledAt enabledBy{login ...on User{id name}}} ` +
 	`commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){pageInfo{hasNextPage} nodes{__typename ` +
 	`...on CheckRun{databaseId name status conclusion startedAt completedAt detailsUrl checkSuite{workflowRun{databaseId url workflow{name}}}} ` +
-	`...on StatusContext{context state targetUrl createdAt}}}}}}} ` +
-	`stack{number size baseRefName} stackEntry{position}`
+	`...on StatusContext{context state targetUrl createdAt}}}}}}}`
 
 type wireActor struct {
 	Typename string `json:"__typename"`

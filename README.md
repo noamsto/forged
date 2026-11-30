@@ -154,8 +154,7 @@ Changes also carry `createdAt`, `base.sha`, `mergeCommit`, `closingIssues`
 (with `closingIssuesTruncated`), reviews with `id`, `authorAssociation` and
 `commitOid`, check runs with `id`, `runId`, `runUrl` and `jobId`, and `stack`
 (`number`, `size`, `baseRef`, `position`; omitted when the change is not
-stacked). The GitHub query asks for `PullRequest.stack`, so a GHES version
-without that field rejects it.
+stacked).
 
 The API changes only by addition. Clients must ignore unknown response fields
 and the server ignores unknown query parameters, so a client talking to an older
