@@ -44,12 +44,17 @@ func New(c *cache.Cache, version string) *Handler {
 	mux.HandleFunc("POST /v1/invalidate", s.invalidate)
 	mux.HandleFunc("GET /v1/status", s.status)
 	mux.HandleFunc("GET /v1/watch", s.watch)
+	mux.HandleFunc("GET /v1/ref-checks", s.refChecks)
+	mux.HandleFunc("GET /v1/runs", s.runs)
+	mux.HandleFunc("GET /v1/run", s.run)
+	mux.HandleFunc("GET /v1/job", s.job)
 	return &Handler{Handler: mux, s: s}
 }
 
 const (
 	defaultSearchLimit = 30
 	maxSearchLimit     = 100
+	maxRunsLimit       = 100
 	// maxConversationChanges bounds include=conversation: it costs one
 	// conversation fetch per change.
 	maxConversationChanges = 50
@@ -295,11 +300,113 @@ func (s *server) invalidate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	body.Key.Ref = forge.NormalizeRef(body.Key.Ref)
+	body.Key.Branch = forge.NormalizeRef(body.Key.Branch)
 	if err := s.c.Invalidate(r.Context(), body.Key); err != nil {
 		writeError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, struct{}{})
+}
+
+func (s *server) refChecks(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	repo, err := repoParam(q)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	ref := forge.NormalizeRef(q.Get("ref"))
+	if ref == "" {
+		writeError(w, badf("ref is required"))
+		return
+	}
+	opts, err := readOpts(q)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	rc, fetchedAt, err := s.c.ReadRefChecks(r.Context(), repo, ref, opts)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ref": rc.Ref, "sha": rc.SHA, "checks": rc.Checks, "fetchedAt": fetchedAt})
+}
+
+func (s *server) runs(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	repo, err := repoParam(q)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	limit := maxRunsLimit
+	if v := q.Get("limit"); v != "" {
+		if limit, err = strconv.Atoi(v); err != nil || limit < 1 || limit > maxRunsLimit {
+			writeError(w, badf("invalid limit %q", v))
+			return
+		}
+	}
+	opts, err := readOpts(q)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	list, fetchedAt, err := s.c.ReadRuns(r.Context(), repo, forge.NormalizeRef(q.Get("branch")), opts)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	runs := list.Runs
+	if runs == nil {
+		runs = []forge.Run{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"runs": runs[:min(limit, len(runs))], "truncated": list.Truncated, "fetchedAt": fetchedAt})
+}
+
+func (s *server) run(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	repo, id, opts, err := idRead(q)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	run, fetchedAt, err := s.c.ReadRun(r.Context(), repo, id, opts)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"run": run, "fetchedAt": fetchedAt})
+}
+
+func (s *server) job(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	repo, id, opts, err := idRead(q)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	job, fetchedAt, err := s.c.ReadJob(r.Context(), repo, id, opts)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"job": job, "fetchedAt": fetchedAt})
+}
+
+// idRead parses the params shared by the single run and job reads.
+func idRead(q url.Values) (forge.RepoRef, int64, cache.ReadOpts, error) {
+	repo, err := repoParam(q)
+	if err != nil {
+		return repo, 0, cache.ReadOpts{}, err
+	}
+	id, err := strconv.ParseInt(q.Get("id"), 10, 64)
+	if err != nil || id < 1 {
+		return repo, 0, cache.ReadOpts{}, badf("invalid id %q", q.Get("id"))
+	}
+	opts, err := readOpts(q)
+	return repo, id, opts, err
 }
 
 func (s *server) status(w http.ResponseWriter, _ *http.Request) {
@@ -312,7 +419,8 @@ func validLimit(n int) bool { return n >= 1 && n <= maxSearchLimit }
 
 func validateKey(k forge.Key) error {
 	switch k.Kind {
-	case forge.KindRepoOpen, forge.KindChange, forge.KindByBranch:
+	case forge.KindRepoOpen, forge.KindChange, forge.KindByBranch,
+		forge.KindRefChecks, forge.KindRuns, forge.KindRun, forge.KindJob:
 		if k.Repo.Owner == "" || k.Repo.Name == "" {
 			return badf("key needs repo owner and name")
 		}
@@ -328,6 +436,12 @@ func validateKey(k forge.Key) error {
 	}
 	if k.Kind == forge.KindByBranch && k.Branch == "" {
 		return badf("by-branch key needs a branch")
+	}
+	if k.Kind == forge.KindRefChecks && forge.NormalizeRef(k.Ref) == "" {
+		return badf("ref-checks key needs a ref")
+	}
+	if (k.Kind == forge.KindRun || k.Kind == forge.KindJob) && k.ID < 1 {
+		return badf("invalid %s id %d", k.Kind, k.ID)
 	}
 	return nil
 }

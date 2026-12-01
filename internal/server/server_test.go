@@ -235,6 +235,19 @@ func TestBadParamsAre400(t *testing.T) {
 		"/v1/search?forge=github",
 		"/v1/search?forge=github&q=x&limit=zz",
 		"/v1/watch",
+		"/v1/ref-checks?repo=github.com/o/r",
+		"/v1/ref-checks?ref=main",
+		"/v1/ref-checks?repo=github.com/o/r&ref=main&max_age=soon",
+		"/v1/runs",
+		"/v1/runs?repo=github.com/o/r&limit=0",
+		"/v1/runs?repo=github.com/o/r&limit=101",
+		"/v1/runs?repo=github.com/o/r&limit=zz",
+		"/v1/run?repo=github.com/o/r",
+		"/v1/run?repo=github.com/o/r&id=0",
+		"/v1/run?repo=github.com/o/r&id=-3",
+		"/v1/run?repo=github.com/o/r&id=abc",
+		"/v1/job?repo=github.com/o/r&id=0",
+		"/v1/job?id=1",
 	} {
 		if got := rawGet(t, h.sock, path); got != http.StatusBadRequest {
 			t.Errorf("GET %s = %d, want 400", path, got)
@@ -459,6 +472,11 @@ func TestInvalidateRejectsInvalidKeys(t *testing.T) {
 		"query limit 0":       `{"kind":"query","repo":{"forge":"github"},"query":"x","limit":0}`,
 		"query limit 101":     `{"kind":"query","repo":{"forge":"github"},"query":"x","limit":101}`,
 		"query without forge": `{"kind":"query","query":"x","limit":10}`,
+		"ref-checks no ref":   `{"kind":"ref-checks","repo":` + r + `}`,
+		"ref-checks no repo":  `{"kind":"ref-checks","ref":"main"}`,
+		"run id 0":            `{"kind":"run","repo":` + r + `}`,
+		"job id negative":     `{"kind":"job","repo":` + r + `,"id":-1}`,
+		"job no name":         `{"kind":"job","repo":{"forge":"github","host":"github.com","owner":"o"},"id":1}`,
 	}
 	for name, key := range bad {
 		if got := rawPost(t, h.sock, "/v1/invalidate", `{"key":`+key+`}`); got != http.StatusBadRequest {
@@ -823,5 +841,144 @@ func TestStatusReportsPausedUntil(t *testing.T) {
 	}
 	if got := stats.PausedUntil["github/github.com"]; !got.Equal(until) {
 		t.Fatalf("PausedUntil = %v, want %v", got, until)
+	}
+}
+
+func getJSON(t *testing.T, sock, path string, want int) map[string]json.RawMessage {
+	t.Helper()
+	code, body := rawGetBody(t, sock, path)
+	if code != want {
+		t.Fatalf("GET %s = %d, want %d: %s", path, code, want, body)
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(body, &m); err != nil {
+		t.Fatalf("GET %s body %q: %v", path, body, err)
+	}
+	return m
+}
+
+func TestRefChecksRoute(t *testing.T) {
+	h := setup(t)
+	h.fake.SetRefChecks(repo, "main", forge.RefChecks{
+		Repo: repo, Ref: "main", SHA: "abc",
+		Checks: forge.Checks{Rollup: forge.RollupPass, Runs: []forge.CheckRun{{Kind: "check", Name: "build"}}},
+	})
+	m := getJSON(t, h.sock, "/v1/ref-checks?repo=github.com/o/r&ref=main", 200)
+	for _, k := range []string{"ref", "sha", "checks", "fetchedAt"} {
+		if _, ok := m[k]; !ok {
+			t.Errorf("missing key %q in %v", k, m)
+		}
+	}
+	if string(m["sha"]) != `"abc"` || string(m["ref"]) != `"main"` {
+		t.Errorf("ref/sha = %s/%s", m["ref"], m["sha"])
+	}
+
+	getJSON(t, h.sock, "/v1/ref-checks?repo=github.com/o/r&ref=refs/heads/main", 200)
+	if n := h.fake.Calls("RefChecks"); n != 1 {
+		t.Errorf("RefChecks calls = %d, want 1 for main and refs/heads/main", n)
+	}
+}
+
+func TestRefChecksUnknownRefIsJSON404(t *testing.T) {
+	h := setup(t)
+	m := getJSON(t, h.sock, "/v1/ref-checks?repo=github.com/o/r&ref=nope", 404)
+	if len(m["error"]) == 0 {
+		t.Errorf("404 body has no error: %v", m)
+	}
+}
+
+func TestRunsRoute(t *testing.T) {
+	h := setup(t)
+	m := getJSON(t, h.sock, "/v1/runs?repo=github.com/o/r", 200)
+	if string(m["runs"]) != "[]" || string(m["truncated"]) != "false" {
+		t.Errorf("empty runs = %s truncated=%s", m["runs"], m["truncated"])
+	}
+	if _, ok := m["fetchedAt"]; !ok {
+		t.Error("missing fetchedAt")
+	}
+
+	var runs []forge.Run
+	for i := range 101 {
+		b := "main"
+		if i%2 == 1 {
+			b = "dev"
+		}
+		runs = append(runs, forge.Run{ID: int64(1000 - i), Branch: b})
+	}
+	h.fake.SetRuns(repo, runs)
+
+	decode := func(path string) (got []forge.Run, truncated bool) {
+		m := getJSON(t, h.sock, path+"&max_age=0", 200)
+		if err := json.Unmarshal(m["runs"], &got); err != nil {
+			t.Fatal(err)
+		}
+		return got, string(m["truncated"]) == "true"
+	}
+	got, truncated := decode("/v1/runs?repo=github.com/o/r&limit=3")
+	if len(got) != 3 || !truncated {
+		t.Errorf("limit=3: len=%d truncated=%v, want 3 and truncated by the fetch", len(got), truncated)
+	}
+	got, _ = decode("/v1/runs?repo=github.com/o/r")
+	if len(got) != 100 {
+		t.Errorf("default limit len = %d, want 100", len(got))
+	}
+	got, truncated = decode("/v1/runs?repo=github.com/o/r&branch=refs/heads/dev")
+	if truncated || len(got) != 50 {
+		t.Errorf("branch=dev: len=%d truncated=%v, want 50 false", len(got), truncated)
+	}
+	for _, r := range got {
+		if r.Branch != "dev" {
+			t.Errorf("run %d on branch %q", r.ID, r.Branch)
+		}
+	}
+}
+
+func TestRunRoute(t *testing.T) {
+	h := setup(t)
+	h.fake.SetRuns(repo, []forge.Run{{ID: 7, Name: "ci", Branch: "main"}})
+	m := getJSON(t, h.sock, "/v1/run?repo=github.com/o/r&id=7", 200)
+	var run forge.Run
+	if err := json.Unmarshal(m["run"], &run); err != nil || run.ID != 7 || run.Name != "ci" {
+		t.Errorf("run = %+v err=%v", run, err)
+	}
+	if _, ok := m["fetchedAt"]; !ok {
+		t.Error("missing fetchedAt")
+	}
+	m = getJSON(t, h.sock, "/v1/run?repo=github.com/o/r&id=8", 404)
+	if len(m["error"]) == 0 {
+		t.Errorf("404 body has no error: %v", m)
+	}
+}
+
+func TestJobRoute(t *testing.T) {
+	h := setup(t)
+	h.fake.SetJob(repo, forge.Job{ID: 9, RunID: 7, Name: "build"})
+	m := getJSON(t, h.sock, "/v1/job?repo=github.com/o/r&id=9", 200)
+	var job forge.Job
+	if err := json.Unmarshal(m["job"], &job); err != nil || job.ID != 9 || job.Name != "build" {
+		t.Errorf("job = %+v err=%v", job, err)
+	}
+	if _, ok := m["fetchedAt"]; !ok {
+		t.Error("missing fetchedAt")
+	}
+	getJSON(t, h.sock, "/v1/job?repo=github.com/o/r&id=10", 404)
+}
+
+func TestInvalidateActionsKeys(t *testing.T) {
+	h := setup(t)
+	h.fake.SetRefChecks(repo, "main", forge.RefChecks{Repo: repo, Ref: "main", SHA: "abc"})
+	h.fake.SetRuns(repo, []forge.Run{{ID: 7, Branch: "main"}})
+	h.fake.SetJob(repo, forge.Job{ID: 9, RunID: 7})
+	for _, k := range []forge.Key{
+		forge.RefChecksKey(repo, "main"),
+		forge.RefChecksKey(repo, "refs/heads/main"),
+		forge.RunsKey(repo, ""),
+		forge.RunsKey(repo, "refs/heads/main"),
+		forge.RunKey(repo, 7),
+		forge.JobKey(repo, 9),
+	} {
+		if err := h.cl.Invalidate(context.Background(), k); err != nil {
+			t.Errorf("Invalidate(%v): %v", k, err)
+		}
 	}
 }
