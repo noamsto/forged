@@ -127,11 +127,13 @@ type Cache struct {
 	mu           sync.Mutex
 	changes      map[forge.Key]*changeEntry
 	lists        map[forge.Key]*listEntry
-	inflightList map[forge.RepoRef]chan struct{}  // closed when that repo-open fetch has stored
-	paused       map[string]*forge.RateLimitError // by provider name, until RetryAfter
-	lastLimit    map[string]RateLimitEvent        // latest rate limit by provider name
-	viewers      map[string]string                // authenticated login by provider name
-	refreshing   map[string]bool                  // background refreshes in flight, by key
+	actions      map[forge.Key]*actionEntry
+	runBase      map[forge.RepoRef]map[int64]runBaseEntry // per run, shared by every Runs and Run entry
+	inflightList map[forge.RepoRef]chan struct{}          // closed when that repo-open fetch has stored
+	paused       map[string]*forge.RateLimitError         // by provider name, until RetryAfter
+	lastLimit    map[string]RateLimitEvent                // latest rate limit by provider name
+	viewers      map[string]string                        // authenticated login by provider name
+	refreshing   map[string]bool                          // background refreshes in flight, by key
 	subs         map[*subscriber]struct{}
 	events       eventLog
 	meter        meter
@@ -151,6 +153,8 @@ func New(providers map[string]forge.Provider, o Options) *Cache {
 		batchers:     make(map[batcherKey]*batcher, 2*len(providers)),
 		changes:      map[forge.Key]*changeEntry{},
 		lists:        map[forge.Key]*listEntry{},
+		actions:      map[forge.Key]*actionEntry{},
+		runBase:      map[forge.RepoRef]map[int64]runBaseEntry{},
 		inflightList: map[forge.RepoRef]chan struct{}{},
 		paused:       map[string]*forge.RateLimitError{},
 		lastLimit:    map[string]RateLimitEvent{},
@@ -174,6 +178,10 @@ func (c *Cache) Read(ctx context.Context, k forge.Key, o ReadOpts) (Result, erro
 	name, err := c.provider(k)
 	if err != nil {
 		return Result{}, err
+	}
+	if k.IsActions() {
+		// Served only by ReadRefChecks, ReadRuns, ReadRun and ReadJob.
+		return Result{}, fmt.Errorf("%s: %w", k, forge.ErrUnsupported)
 	}
 	maxAge := c.o.DefaultMaxAge
 	if o.MaxAgeSet {
