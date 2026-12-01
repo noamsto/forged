@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -20,6 +22,10 @@ type SubscribeOptions struct {
 	Number int
 	Types  []forge.EventType
 	Since  *uint64
+	// Ref watches a ref's checks and runs; RunID a single run. At most one of
+	// Number, Ref and RunID is set.
+	Ref   string
+	RunID int64
 }
 
 // Subscribe streams the typed change events matching o until ctx is cancelled or the
@@ -39,13 +45,41 @@ func (c *Client) Subscribe(ctx context.Context, o SubscribeOptions) (<-chan forg
 	if o.Since != nil {
 		q.Set("since", strconv.FormatUint(*o.Since, 10))
 	}
-	body, err := c.send(ctx, http.MethodGet, "/v1/watch", q, nil)
+	if o.Ref != "" {
+		q.Set("ref", o.Ref)
+	}
+	if o.RunID != 0 {
+		q.Set("run", strconv.FormatInt(o.RunID, 10))
+	}
+	resp, err := c.sendResp(ctx, http.MethodGet, "/v1/watch", q, nil)
 	if err != nil {
+		var apiErr *APIError
+		if errors.As(err, &apiErr) && apiErr.Status == http.StatusBadRequest &&
+			strings.HasPrefix(apiErr.Message, "unknown event type") && usesNewTarget(o) {
+			return nil, ErrStaleDaemon
+		}
 		return nil, err
 	}
+	// A daemon that predates ref/run targets ignores those parameters and would stream the
+	// whole repo's PR events.
+	if (o.Ref != "" || o.RunID != 0) && resp.Header.Get("X-Forged-Target") == "" {
+		_ = resp.Body.Close()
+		return nil, ErrStaleDaemon
+	}
 	ch := make(chan forge.ChangeEvent)
-	go stream(ctx, body, ch)
+	go stream(ctx, resp.Body, ch)
 	return ch, nil
+}
+
+// usesNewTarget reports whether o relies on a ref or run target or a ref/run event type, which
+// a daemon that predates them rejects as an unknown event type.
+func usesNewTarget(o SubscribeOptions) bool {
+	if o.Ref != "" || o.RunID != 0 {
+		return true
+	}
+	return slices.ContainsFunc(o.Types, func(t forge.EventType) bool {
+		return strings.HasPrefix(string(t), "run.") || strings.HasPrefix(string(t), "ref_checks.")
+	})
 }
 
 // stream decodes newline-delimited events from body into ch, closing both when it ends.

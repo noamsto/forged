@@ -39,6 +39,10 @@ var (
 	// ErrStaleDaemon means the daemon answered without honouring a parameter
 	// this client relies on (author, include), so it predates the client.
 	ErrStaleDaemon = errors.New("forged daemon is older than this client")
+
+	// errNoRoute marks a 404 without the JSON error body every forged route
+	// writes: the daemon has no such route.
+	errNoRoute = errors.New("no such route")
 )
 
 // APIError is a non-2xx daemon response other than 404.
@@ -259,6 +263,81 @@ func (c *Client) list(ctx context.Context, path string, q url.Values, o ReadOpti
 	return r.Changes, nil
 }
 
+// RunQuery selects runs. The zero value asks for the repo's newest runs.
+type RunQuery struct {
+	Branch string
+	Limit  int
+}
+
+// RefChecks reads the commit checks behind ref. A daemon that predates the
+// route fails with ErrStaleDaemon.
+func (c *Client) RefChecks(ctx context.Context, repo forge.RepoRef, ref string, o ReadOptions) (forge.RefChecks, time.Time, error) {
+	var r struct {
+		forge.RefChecks
+		FetchedAt time.Time `json:"fetchedAt"`
+	}
+	if err := c.getActions(ctx, "/v1/ref-checks", url.Values{"repo": {repo.String()}, "ref": {ref}}, o, &r); err != nil {
+		return forge.RefChecks{}, time.Time{}, err
+	}
+	r.Repo = repo
+	return r.RefChecks, r.FetchedAt, nil
+}
+
+// Runs lists workflow runs, newest first. A daemon that predates the route
+// fails with ErrStaleDaemon.
+func (c *Client) Runs(ctx context.Context, repo forge.RepoRef, q RunQuery, o ReadOptions) (forge.RunList, time.Time, error) {
+	v := url.Values{"repo": {repo.String()}}
+	if q.Branch != "" {
+		v.Set("branch", q.Branch)
+	}
+	if q.Limit > 0 {
+		v.Set("limit", strconv.Itoa(q.Limit))
+	}
+	var r struct {
+		forge.RunList
+		FetchedAt time.Time `json:"fetchedAt"`
+	}
+	if err := c.getActions(ctx, "/v1/runs", v, o, &r); err != nil {
+		return forge.RunList{}, time.Time{}, err
+	}
+	return r.RunList, r.FetchedAt, nil
+}
+
+// Run reads one workflow run. A daemon that predates the route fails with
+// ErrStaleDaemon.
+func (c *Client) Run(ctx context.Context, repo forge.RepoRef, id int64, o ReadOptions) (forge.Run, time.Time, error) {
+	var r struct {
+		Run       forge.Run `json:"run"`
+		FetchedAt time.Time `json:"fetchedAt"`
+	}
+	if err := c.getActions(ctx, "/v1/run", url.Values{"repo": {repo.String()}, "id": {strconv.FormatInt(id, 10)}}, o, &r); err != nil {
+		return forge.Run{}, time.Time{}, err
+	}
+	return r.Run, r.FetchedAt, nil
+}
+
+// Job reads one workflow job. A daemon that predates the route fails with
+// ErrStaleDaemon.
+func (c *Client) Job(ctx context.Context, repo forge.RepoRef, id int64, o ReadOptions) (forge.Job, time.Time, error) {
+	var r struct {
+		Job       forge.Job `json:"job"`
+		FetchedAt time.Time `json:"fetchedAt"`
+	}
+	if err := c.getActions(ctx, "/v1/job", url.Values{"repo": {repo.String()}, "id": {strconv.FormatInt(id, 10)}}, o, &r); err != nil {
+		return forge.Job{}, time.Time{}, err
+	}
+	return r.Job, r.FetchedAt, nil
+}
+
+func (c *Client) getActions(ctx context.Context, path string, q url.Values, o ReadOptions, out any) error {
+	o.apply(q)
+	err := c.do(ctx, http.MethodGet, path, q, nil, out)
+	if errors.Is(err, errNoRoute) {
+		return ErrStaleDaemon
+	}
+	return err
+}
+
 func (c *Client) Invalidate(ctx context.Context, k forge.Key) error {
 	body, err := json.Marshal(map[string]forge.Key{"key": k})
 	if err != nil {
@@ -293,6 +372,15 @@ func (c *Client) do(ctx context.Context, method, path string, q url.Values, body
 
 // send issues the request and maps transport failures and non-2xx statuses to typed errors.
 func (c *Client) send(ctx context.Context, method, path string, q url.Values, body []byte) (io.ReadCloser, error) {
+	resp, err := c.sendResp(ctx, method, path, q, body)
+	if err != nil {
+		return nil, err
+	}
+	return resp.Body, nil
+}
+
+// sendResp is send returning the whole 2xx response so callers can read its headers.
+func (c *Client) sendResp(ctx context.Context, method, path string, q url.Values, body []byte) (*http.Response, error) {
 	u := base + path
 	if len(q) > 0 {
 		u += "?" + q.Encode()
@@ -309,15 +397,18 @@ func (c *Client) send(ctx context.Context, method, path string, q url.Values, bo
 		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	if resp.StatusCode/100 == 2 {
-		return resp.Body, nil
+		return resp, nil
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode == http.StatusNotFound {
-		return nil, ErrNotFound
-	}
 	var e struct {
 		Error string `json:"error"`
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&e)
+	if resp.StatusCode == http.StatusNotFound {
+		if e.Error == "" {
+			return nil, fmt.Errorf("%w: %w", ErrNotFound, errNoRoute)
+		}
+		return nil, ErrNotFound
+	}
 	return nil, &APIError{Status: resp.StatusCode, Message: e.Error}
 }
