@@ -34,7 +34,6 @@ func mustReadRuns(t *testing.T, c *Cache, branch string, o ReadOpts) forge.RunLi
 	return rl
 }
 
-// loggedEvents returns every event emitted so far, oldest first.
 func loggedEvents(c *Cache) []forge.ChangeEvent {
 	c.mu.Lock()
 	defer c.mu.Unlock()

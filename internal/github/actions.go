@@ -12,7 +12,6 @@ import (
 	"github.com/noamsto/forged/forge"
 )
 
-// getJSON GETs a REST path and decodes the 200 body into out.
 func (p *Provider) getJSON(ctx context.Context, path string, out any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.restURL+path, nil)
 	if err != nil {

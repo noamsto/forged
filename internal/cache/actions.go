@@ -309,7 +309,6 @@ func (c *Cache) evictActions(now time.Time) {
 	}
 }
 
-// invalidateAction refetches actions key k now, even when fresh.
 func (c *Cache) invalidateAction(ctx context.Context, k forge.Key) error {
 	name, ap, err := c.actionsProvider(k)
 	if err != nil {
