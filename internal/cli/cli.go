@@ -26,6 +26,9 @@ const usage = `usage: forged <command>
 commands:
   serve [--socket PATH] [--snapshot PATH] [--lease-ttl D] [--hot-interval D] [--warm-interval D]
   pr view|list ...                gh-compatible, served from the daemon
+  run list|view ...               gh-compatible, served from the daemon
+  job view ID --json FIELDS       one workflow job, served from the daemon
+  checks REF --json FIELDS        commit checks behind a ref, served from the daemon
   invalidate [host/]owner/repo[#N|@REF]  refetch a repo's open list, one change or a ref's checks and runs now
   watch [-R owner/repo] [--pr N | --ref REF | --run ID] [--event t1,t2] [--since SEQ]
                                   print change events as JSON lines until interrupted
@@ -56,6 +59,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return serve(args[1:], stderr)
 	case "pr":
 		return ghcompat.Run(args, stdout, stderr, os.Getenv)
+	case "run":
+		return ghcompat.RunCmd(args, stdout, stderr, os.Getenv)
+	case "job":
+		return ghcompat.JobCmd(args, stdout, stderr, os.Getenv)
+	case "checks":
+		return ghcompat.ChecksCmd(args, stdout, stderr, os.Getenv)
 	case "invalidate":
 		return invalidate(args[1:], stderr)
 	case "watch":
