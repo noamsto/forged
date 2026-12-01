@@ -55,7 +55,7 @@ func Parse(args []string) (Request, *Fallback) {
 		return Request{}, fallbackf("not pr view/list")
 	}
 	req := Request{Cmd: args[1]}
-	flags, positional, fb := splitArgs(args[2:])
+	flags, positional, fb := splitArgs(args[2:], longFlags, shortFlags)
 	if fb != nil {
 		return Request{}, fb
 	}
@@ -91,7 +91,7 @@ func Parse(args []string) (Request, *Fallback) {
 
 // splitArgs separates positionals from flags. Value flags take `=value`, an
 // attached short value (-L5) or the next argument.
-func splitArgs(args []string) (flags map[string]string, positional []string, fb *Fallback) {
+func splitArgs(args []string, long, short map[string]string) (flags map[string]string, positional []string, fb *Fallback) {
 	flags = map[string]string{}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -101,11 +101,11 @@ func splitArgs(args []string) (flags map[string]string, positional []string, fb 
 		case strings.HasPrefix(arg, "--"):
 			var ok bool
 			name, val, hasVal = strings.Cut(arg[2:], "=")
-			if name, ok = longFlags[name]; !ok {
+			if name, ok = long[name]; !ok {
 				return nil, nil, fallbackf("unsupported flag %s", arg)
 			}
 		case strings.HasPrefix(arg, "-") && len(arg) > 1:
-			name, ok := shortFlags[arg[1:2]]
+			name, ok := short[arg[1:2]]
 			if !ok {
 				return nil, nil, fallbackf("unsupported flag %s", arg)
 			}
