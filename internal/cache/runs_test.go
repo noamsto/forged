@@ -20,9 +20,9 @@ func testRun(id int64, status, conclusion string, attempt int, created time.Time
 }
 
 func listState(oldest time.Time, ids ...int64) runsEntryState {
-	m := make(map[int64]bool, len(ids))
+	m := make(map[int64]int, len(ids))
 	for _, id := range ids {
-		m[id] = true
+		m[id] = 0
 	}
 	return runsEntryState{hadList: true, ids: m, oldest: oldest}
 }
@@ -72,8 +72,8 @@ func TestDiffRuns(t *testing.T) {
 		evs, st := diffRuns(runsRepo, runsEntryState{}, base, []forge.Run{testRun(x, "completed", "success", 1, runsT0)}, t1, true)
 		wantTypes(t, evs)
 		wantBase(t, base, x, runBaseEntry{status: "completed", attempt: 1, wroteStart: t1})
-		if !st.hadList || !st.ids[x] {
-			t.Fatalf("state = %+v, want hadList with X", st)
+		if !st.hadList || st.ids[x] != 1 {
+			t.Fatalf("state = %+v, want hadList with X completed at attempt 1", st)
 		}
 	})
 
@@ -87,8 +87,8 @@ func TestDiffRuns(t *testing.T) {
 			t.Fatalf("event fields = %+v", evs[0])
 		}
 		wantBase(t, base, x, runBaseEntry{status: "in_progress", attempt: 1, wroteStart: t2, announced: true})
-		if !st.ids[x] {
-			t.Fatalf("state ids = %v, want X", st.ids)
+		if held, ok := st.ids[x]; !ok || held != 0 {
+			t.Fatalf("state ids = %v, want X not completed", st.ids)
 		}
 	})
 
@@ -136,17 +136,17 @@ func TestDiffRuns(t *testing.T) {
 		wantTypes(t, evs, forge.EventRunCreated)
 	})
 
-	t.Run("9 single-run store of unseen run is silent then completes once", func(t *testing.T) {
+	t.Run("9 single-run first store is silent then completes once", func(t *testing.T) {
 		base := map[int64]runBaseEntry{}
-		cur := []forge.Run{testRun(x, "completed", "success", 1, runsT0)}
-		evs, _ := diffRuns(runsRepo, runsEntryState{}, base, cur, t1, false)
+		evs, st := diffRuns(runsRepo, runsEntryState{}, base, []forge.Run{testRun(x, "in_progress", "", 1, runsT0)}, t1, false)
 		wantTypes(t, evs)
-		wantBase(t, base, x, runBaseEntry{status: "completed", attempt: 1, wroteStart: t1})
+		wantBase(t, base, x, runBaseEntry{status: "in_progress", attempt: 1, wroteStart: t1})
 
-		evs, _ = diffRuns(runsRepo, runsEntryState{}, base, cur, t2, false)
+		cur := []forge.Run{testRun(x, "completed", "success", 1, runsT0)}
+		evs, st = diffRuns(runsRepo, st, base, cur, t2, false)
 		wantTypes(t, evs, forge.EventRunCompleted)
-		wantEvent(t, evs[0], forge.EventRunCompleted, "completed", "success")
-		evs, _ = diffRuns(runsRepo, runsEntryState{}, base, cur, t3, false)
+		wantEvent(t, evs[0], forge.EventRunCompleted, "in_progress", "success")
+		evs, _ = diffRuns(runsRepo, st, base, cur, t3, false)
 		wantTypes(t, evs)
 	})
 
@@ -193,5 +193,35 @@ func TestDiffRuns(t *testing.T) {
 		wantEvent(t, evs[0], forge.EventRunCreated, "", "in_progress")
 		held.announced = true
 		wantBase(t, base, x, held)
+	})
+
+	t.Run("13 seeded list of completed runs stored again is silent", func(t *testing.T) {
+		base := map[int64]runBaseEntry{}
+		cur := []forge.Run{testRun(x+1, "completed", "success", 1, t1), testRun(x, "completed", "failure", 1, runsT0)}
+		_, st := diffRuns(runsRepo, runsEntryState{}, base, cur, t1, true)
+		evs, _ := diffRuns(runsRepo, st, base, cur, t2, true)
+		wantTypes(t, evs)
+	})
+
+	t.Run("14 seeded completed single run stored again is silent", func(t *testing.T) {
+		base := map[int64]runBaseEntry{}
+		cur := []forge.Run{testRun(x, "completed", "success", 1, runsT0)}
+		_, st := diffRuns(runsRepo, runsEntryState{}, base, cur, t1, false)
+		evs, _ := diffRuns(runsRepo, st, base, cur, t2, false)
+		wantTypes(t, evs)
+	})
+
+	t.Run("15 completed run re-entering from history is not announced", func(t *testing.T) {
+		held := runBaseEntry{status: "in_progress", attempt: 1, wroteStart: t1, announced: true}
+		base := map[int64]runBaseEntry{x: held}
+		evs, _ := diffRuns(runsRepo, listState(t2, 1), base, []forge.Run{testRun(x, "completed", "success", 1, t1)}, t3, true)
+		wantTypes(t, evs)
+	})
+
+	t.Run("16 single-run first store completing a run the base held unfinished", func(t *testing.T) {
+		base := map[int64]runBaseEntry{x: {status: "in_progress", attempt: 1, wroteStart: t1, announced: true}}
+		evs, _ := diffRuns(runsRepo, runsEntryState{}, base, []forge.Run{testRun(x, "completed", "success", 1, runsT0)}, t2, false)
+		wantTypes(t, evs, forge.EventRunCompleted)
+		wantEvent(t, evs[0], forge.EventRunCompleted, "in_progress", "success")
 	})
 }

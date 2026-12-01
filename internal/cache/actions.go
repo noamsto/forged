@@ -23,7 +23,7 @@ type actionEntry struct {
 	// started earlier is dropped.
 	wroteStart time.Time
 	lastRead   time.Time
-	list       runsEntryState // a Runs entry's last stored list, the baseline for run.created
+	list       runsEntryState // a Runs or Run entry's last store, the baseline for run events
 	poll
 	lastErr error
 }
@@ -209,7 +209,9 @@ func (c *Cache) storeAction(start, now time.Time, k forge.Key, v actionEntry, fo
 		e.runs = v.runs
 	case forge.KindRun:
 		if found {
-			evs, _ = diffRuns(k.Repo, runsEntryState{}, c.runBaseFor(k.Repo), []forge.Run{v.run}, start, false)
+			evs, e.list = diffRuns(k.Repo, e.list, c.runBaseFor(k.Repo), []forge.Run{v.run}, start, false)
+		} else {
+			e.list = runsEntryState{}
 		}
 		e.run = v.run
 	default: // forge.KindJob

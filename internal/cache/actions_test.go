@@ -705,6 +705,16 @@ func TestRunEventsSingleRunReadBetweenListPollsKeepsCreated(t *testing.T) {
 	wantNoEvent(t, r.ref)
 }
 
+func TestRunEventsSeededCompletedRunsStaySilent(t *testing.T) {
+	r := newRunRig(t)
+	r.fake.SetRuns(repoA, []forge.Run{testRun(2, "completed", "success", 1, runsT0.Add(time.Minute)), testRun(1, "completed", "failure", 1, runsT0)})
+	r.c.Tick(context.Background())
+	wantNoEvent(t, r.ref)
+
+	r.poll()
+	wantNoEvent(t, r.ref)
+}
+
 func TestRunEventsAbsentToCompletedInOnePoll(t *testing.T) {
 	r := newRunRig(t)
 	r.fake.SetRuns(repoA, nil)
