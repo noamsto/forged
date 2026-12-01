@@ -56,7 +56,7 @@ func TestRunsMapsFixture(t *testing.T) {
 		t.Fatalf("Truncated = %v, len = %d; want true, 2", got.Truncated, len(got.Runs))
 	}
 	want := forge.Run{
-		ID: 30433643, Name: "CI", WorkflowID: 1234567, WorkflowPath: ".github/workflows/ci.yml@refs/heads/main",
+		ID: 30433643, Name: "CI", WorkflowID: 1234567, WorkflowPath: ".github/workflows/ci.yml",
 		DisplayTitle: "Fix cache eviction", Event: "push", Status: "in_progress", Conclusion: "",
 		Branch: "main", SHA: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", Number: 152, Attempt: 1,
 		URL: "https://github.com/acme/alpha/actions/runs/30433643", Actor: "octocat",

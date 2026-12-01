@@ -125,13 +125,14 @@ JSON over the unix socket. `repo` is `host/owner/name`, for example
 | `POST /v1/invalidate` | JSON body `{"key": <forge.Key>}`; the key is validated (kind, repo, number range, branch, query, limit) | `{}` after the refetch |
 | `GET /v1/status` | none | `{"version", "stats"}` |
 | `GET /v1/watch` | `repo`; optional `number` (omit for the whole repo), `ref`, `run` (`number`, `ref` and `run` are mutually exclusive), `types` (comma-separated event types), `since` (sequence number) | Newline-delimited JSON stream of change events (no state snapshot); response header `X-Forged-Target: pr`, `ref` or `run` names the target the daemon applied |
-| `GET /v1/ref-checks` | `repo`, `ref` (branch, tag, SHA or `HEAD`; a `refs/heads/` or `refs/tags/` prefix is stripped) | `{"ref", "sha", "checks": {...}, "fetchedAt"}`; `sha` is the resolved commit |
+| `GET /v1/ref-checks` | `repo`, `ref` (branch, tag, full 40-character SHA or `HEAD`; kept exactly as given, so `refs/heads/main` and `main` are separate cache entries; a short SHA is taken as a branch name) | `{"ref", "sha", "checks": {...}, "fetchedAt"}`; `sha` is the resolved commit |
 | `GET /v1/runs` | `repo`; optional `branch` (empty: the whole repo), `limit` (1..100, trims the answer) | `{"runs": [...], "truncated", "fetchedAt"}`, newest first; `truncated` means GitHub holds more than the 100 runs fetched, whatever `limit` is |
 | `GET /v1/run` | `repo`, `id` | `{"run": {...}, "fetchedAt"}` |
 | `GET /v1/job` | `repo`, `id` | `{"job": {...}, "fetchedAt"}` with runner and steps |
 
 The read routes (`changes`, `change`, `search`, `ref-checks`, `runs`, `run`, `job`) also take `max_age` (a Go duration
-such as `1m`, or integer seconds) and `focus=1`. The PR routes answer
+such as `1m`, or integer seconds). `focus=1` applies only to the PR routes and
+is ignored by `ref-checks`, `runs`, `run` and `job`. The PR routes answer
 `{"changes": [...], "fetchedAt": "...", "negative": false}`.
 
 `ref-checks` carries the same `checks` object as a change (rollup, `truncated`,
@@ -176,10 +177,10 @@ Changes also carry `createdAt`, `base.sha`, `mergeCommit`, `closingIssues`
 (`number`, `size`, `baseRef`, `position`; omitted when the change is not
 stacked).
 
-`/v1/watch` answers 400 for an event type that does not apply to the target
-(`ref_checks.*` and `run.*` on a `ref`, `run.completed` on a `run`, the PR
-types on a PR target) and for a SHA or `HEAD` `ref` whose `types` are all
-`run.*`.
+`/v1/watch` answers 400 for an event type that does not apply to the target.
+A `ref` target accepts `ref_checks.*` and `run.*`, a `run` target only
+`run.completed`, a PR target only the PR types. A SHA or `HEAD` `ref` whose
+`types` are all `run.*`, and an empty `ref` (including `refs/heads/`), also get 400.
 
 The API changes only by addition. Clients must ignore unknown response fields
 and the server ignores unknown query parameters, so a client talking to an older
@@ -216,7 +217,7 @@ forged version
 
 `invalidate github.com/o/r#5` refetches one change; `invalidate github.com/o/r`
 invalidates the repo (see Freshness). `invalidate github.com/o/r@main`
-refetches the checks of `main` and, unless the ref is `HEAD` or a 40-hex SHA,
+refetches the checks of `main` and, unless the ref is `HEAD` or a full 40-hex SHA,
 its workflow runs. An older daemon rejects it (`forged: daemon is older than
 this client; restart it`).
 
@@ -325,7 +326,7 @@ indented JSON on a TTY.
 | `run list` | gh drop-in. `-b/--branch`, `-L/--limit` (default 20, at most 100), `-w/--workflow`, `-s/--status`, `-e/--event`, `-u/--user` |
 | `run view <id>` | gh drop-in. Takes only `-R`, `--json`, `-q`, `--max-age` |
 | `job view <id>` | forged only, no `gh` fallback |
-| `checks <ref>` | forged only, no `gh` fallback. `<ref>` is a branch, tag, SHA or `HEAD` |
+| `checks <ref>` | forged only, no `gh` fallback. `<ref>` is a branch, tag, full 40-character SHA or `HEAD`; a short SHA is taken as a branch name |
 
 `run` fields (gh's names and shape): `attempt`, `conclusion`, `createdAt`,
 `databaseId`, `displayTitle`, `event`, `headBranch`, `headSha`, `name`, `number`,
@@ -356,14 +357,23 @@ or id), `-s` (matches status or conclusion), `-e` and `-u` (the actor's login)
 are applied by the client to the 100 newest runs, then trimmed to `-L`. When
 GitHub holds more runs than that and fewer than `-L` matched, the answer may be
 incomplete, so the call falls back to `gh`. `-b` and a branch `watch --ref` also
-match `pull_request` runs from a fork branch of the same name: filter on
-`event`, and gate on `ref_checks.*` rather than `run.*`.
+match `pull_request` runs from a fork branch of the same name: events carry no
+`event` field, so check `forged run view <runId> --json event,workflowName`
+(keep the `workflow_dispatch` run of your workflow), and gate on `ref_checks.*`
+rather than `run.*`.
+
+Ref checks keep the ref exactly as given, so `refs/heads/main` and `main` are
+separate cache entries. Git resolves tags before heads, so a same-named tag
+shadows the bare branch name; the qualified `refs/heads/main` is the
+unambiguous form for merge gates. Runs and branch matching still strip
+`refs/heads/` and `refs/tags/`. An empty ref (including `refs/heads/`) is
+rejected (400, exit 2).
 
 ## Watching changes
 
 `forged watch` prints one JSON change event per line until interrupted. The
 repo comes from `-R`, `GH_REPO` or the git remote; `--pr N` narrows to one PR,
-`--ref REF` to the checks and workflow runs of a branch, tag, SHA or `HEAD`,
+`--ref REF` to the checks and workflow runs of a branch, tag, full 40-character SHA or `HEAD`,
 `--run ID` to one workflow run (at most one of the three),
 `--event` to a list of types, and `--since SEQ` replays buffered events after
 that sequence number first. A type that does not apply to the target exits 2. There is no `gh` fallback. Exit codes: 0 on
@@ -407,11 +417,23 @@ Rules for consumers:
   re-list the repo on reconnect. A repo-wide watch and `forged hooks` never
   receive actions events.
 
+To wait for a default-branch build, watch first, then read, then block:
+
+```fish
+forged watch -R owner/name --ref main --event ref_checks.started,ref_checks.completed &
+forged checks main -R owner/name --json sha,rollup --max-age 0
+```
+
+Stop if `rollup` is `pass` or `fail` and `sha` is the expected commit (`none`
+right after a merge means checks have not registered yet). Otherwise block on
+`ref_checks.completed`, then read again with `--max-age 0`. Use
+`refs/heads/main` instead of `main` when a same-named tag could exist.
+
 Targets and caveats for `--ref` and `--run`:
 
 - `--ref` polls the ref's checks (when `ref_checks.*` is wanted) and, for a
   branch or tag name, the runs of that branch (when `run.*` is wanted); the first
-  poll only sets a baseline. A SHA or `HEAD` is not a branch, so it yields only
+  poll only sets a baseline. A full 40-character SHA or `HEAD` is not a branch, so it yields only
   `ref_checks.*`, and `--event` with only `run.*` types is rejected for it.
 - `HEAD` is the default branch's tip on GitHub, not the local checkout. `HEAD`
   and `main` are separate cache entries, polled separately.
@@ -423,9 +445,14 @@ Targets and caveats for `--ref` and `--run`:
 - To hear `run.created` the branch's run list needs a baseline before the
   dispatch: start `watch --ref`, read `forged run list -b <ref> --max-age 0`,
   then dispatch. A list without `-b` seeds another entry.
-- `--run ID` ends with one `run.completed`. On a run that is already completed
-  it still emits one about 2m later (the warm interval): a state confirmation,
-  not a fresh finish. Read the run first.
+- `--run ID` streams `run.completed` events for that run and never exits on
+  its own; a rerun attempt yields another. A run completion is announced once
+  per (run, attempt) cache-wide, and an entry's first store is a silent baseline
+  unless another entry already held the run unfinished, so a watcher whose
+  entry first stores an already completed run hears nothing. Read first:
+  `forged run view ID --json status,conclusion`; if not completed, start the
+  watch in the background, stop after the first `run.completed`, then read
+  again.
 - Entries are polled only while watched, and an entry unwatched for 1h loses
   its baseline, so re-read after every (re)connect, as for PRs.
 - Against a daemon that predates these targets, `forged watch` prints

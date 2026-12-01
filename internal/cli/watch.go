@@ -47,7 +47,7 @@ func newWatchFlagSet(stderr io.Writer) (*flag.FlagSet, *watchFlags) {
 	fs.StringVar(&w.repo, "repo", "", "watch `owner/repo` (default: GH_REPO or the git remote)")
 	fs.IntVar(&w.pr, "pr", 0, "watch only pull request `N`")
 	fs.StringVar(&w.ref, "ref", "", "watch checks and runs of `branch`, tag or SHA")
-	fs.Int64Var(&w.run, "run", 0, "watch only workflow run `ID` to completion")
+	fs.Int64Var(&w.run, "run", 0, "stream `run.completed` events for workflow run `ID` (does not exit on its own)")
 	fs.StringVar(&w.events, "event", "", "comma-separated event `types` to print (default all)")
 	fs.Uint64Var(&w.since, "since", 0, "replay buffered events after `SEQ` first")
 	return fs, &w

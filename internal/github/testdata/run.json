@@ -4,7 +4,7 @@
   "node_id": "WFR_kwLOAbCdEs8AAAAB30433642",
   "head_branch": "feat/x",
   "head_sha": "0123456789abcdef0123456789abcdef01234567",
-  "path": ".github/workflows/ci.yml@refs/heads/feat/x",
+  "path": ".github/workflows/ci.yml",
   "display_title": "Add widget",
   "run_number": 151,
   "event": "push",

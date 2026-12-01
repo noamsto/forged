@@ -247,7 +247,8 @@ type RefChecks struct {
 }
 
 // NormalizeRef strips one leading refs/heads/ or refs/tags/ so that the full
-// and short forms of a ref share one cache entry.
+// and short forms of a branch or tag name match the same runs. Ref checks do
+// not normalize: they keep the ref as given.
 func NormalizeRef(s string) string {
 	for _, prefix := range []string{"refs/heads/", "refs/tags/"} {
 		if rest, ok := strings.CutPrefix(s, prefix); ok {

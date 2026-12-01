@@ -190,7 +190,8 @@ need `--json`.
   `name`, `startedAt`, `status`, `steps`, `url`, plus `runnerName`,
   `runnerGroupName`, `runnerId`, `runId`, `runAttempt`, `headSha`, `labels`. An
   empty `runnerName` means no runner picked the job up. Jobs are never polled.
-- `forged checks <ref>`: forged only; a branch, tag, SHA or `HEAD`. Fields:
+- `forged checks <ref>`: forged only; a branch, tag, full 40-character SHA or
+  `HEAD` (a short SHA is taken as a branch name). Fields:
   `ref`, `sha`, `rollup` (`pass|fail|pending|none`), `truncated`,
   `statusCheckRollup`, `checkRuns` (the last two error when truncated).
 
@@ -210,6 +211,11 @@ Caveats:
   prefer `ref_checks.*`.
 - `HEAD` is the default branch's tip on GitHub, not the local checkout. `HEAD`
   and `main` are separate cache entries, polled separately.
+- Ref checks keep the ref exactly as given: `refs/heads/main` and `main` are
+  separate entries. A same-named tag shadows the branch for the bare name (git
+  resolves tags before heads), so use `refs/heads/main` as the unambiguous form
+  for merge gates. An empty ref (including `refs/heads/`) is rejected (exit 2).
+  `run list -b` and run events still strip `refs/heads/` and `refs/tags/`.
 - A tag of a tag answers not found (an annotated tag is fine).
 - Run events: `run.created` fires once per run (`new` is its status), so a rerun
   yields only `run.completed` (`new` is the conclusion). A run that starts and
@@ -217,7 +223,8 @@ Caveats:
 - Ref events: `ref_checks.started` and `ref_checks.completed` carry `old`/`new`
   rollups, `ref` as watched and `sha`, the resolved commit. Actions events have
   `number` 0, and carry `runId` for runs.
-- `forged watch --ref` with a SHA or `HEAD` yields only `ref_checks.*`; passing
+- `forged watch --ref` with a full 40-character SHA or `HEAD` yields only
+  `ref_checks.*`; passing
   only `run.*` events there is rejected.
 - `forged watch` events and `forged hooks` for a repo-wide watch never include
   actions events.
@@ -230,8 +237,9 @@ Caveats:
 Same order as for PRs: watch first, then read, then block.
 
 1. Start the watch in the background.
-2. Read with `--max-age 0`. If `rollup` is not `pending`, and the commit is the
-   one you expect, stop.
+2. Read with `--max-age 0`. Stop only if `rollup` is `pass` or `fail` and `sha`
+   is the commit you expect (`none` right after a merge means checks have not
+   registered yet).
 3. Otherwise block on `ref_checks.completed`.
 4. Read again with `--max-age 0` and act on that read.
 
@@ -255,11 +263,18 @@ forged watch -R noamsto/forged --ref main --event run.created,run.completed
 forged run list -R noamsto/forged -b main -L 5 --json databaseId,status --max-age 0
 ```
 
-Dispatch with `gh workflow run`, then block on `run.created` and `run.completed`
-for the new `runId`, and read `forged run view <runId> … --max-age 0`. To wait
-on a known run, `forged watch -R noamsto/forged --run 1234567890` ends with one
-`run.completed`. On an already completed run that event still arrives about 2m
-later; it only confirms the state, so read the run first.
+Dispatch with `gh workflow run`. Events carry no `event` or workflow field, so
+on each `run.created` check `forged run view <runId> -R noamsto/forged --json
+event,workflowName` and keep the `workflow_dispatch` run of your workflow (a
+fork `pull_request` run on a same-named branch also appears). Then block on its
+`run.completed` and read `forged run view <runId> … --max-age 0`.
+
+To wait on a known run, read it first: `forged run view 1234567890 -R
+noamsto/forged --json status,conclusion`. If it is not completed, start
+`forged watch -R noamsto/forged --run 1234567890` in the background, stop after
+the first `run.completed` (the watch never exits on its own, and a rerun
+attempt yields another), then read again. A watcher whose entry first stores an
+already completed run hears nothing for it.
 
 Invalidate after pushing or dispatching if you must see it now:
 
