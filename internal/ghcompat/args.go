@@ -17,8 +17,9 @@ const (
 type Request struct {
 	Cmd    string // "view" or "list"
 	Repo   string
-	Number int
-	URL    string
+	Number int    // the PR number, from a numeric or URL target
+	URL    string // the PR URL, when the target was one
+	Branch string // a branch-name target; the daemon resolves it to a PR
 	Head   string
 	Author string // a login or "@me"
 	State  string
@@ -37,6 +38,9 @@ func fallbackf(format string, a ...any) *Fallback {
 
 var (
 	prURLRe = regexp.MustCompile(`^https://github\.com/[^/]+/[^/]+/pull/([0-9]+)/?$`)
+
+	// branchTargetRe is the charset gate for a `pr view` branch-name target.
+	branchTargetRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]*$`)
 
 	longFlags = map[string]string{
 		"repo": "repo", "json": "json", "jq": "jq", "max-age": "max-age",
@@ -148,9 +152,12 @@ func parseFields(req *Request, json string) *Fallback {
 	return nil
 }
 
+// parseViewTarget reads the single `pr view` positional: a PR number, a GitHub
+// PR URL, or a branch name for the daemon to resolve. Anything else is handed
+// to the real gh.
 func parseViewTarget(req *Request, positional []string) *Fallback {
 	if len(positional) != 1 {
-		return fallbackf("pr view needs exactly one number or URL")
+		return fallbackf("pr view needs exactly one number, URL or branch")
 	}
 	target := positional[0]
 	if n, err := strconv.Atoi(target); err == nil && n > 0 {
@@ -158,12 +165,29 @@ func parseViewTarget(req *Request, positional []string) *Fallback {
 		return nil
 	}
 	m := prURLRe.FindStringSubmatch(target)
-	if m == nil {
-		return fallbackf("unsupported pr view target %q", target)
+	if m != nil {
+		req.Number, _ = strconv.Atoi(m[1])
+		req.URL = target
+		return nil
 	}
-	req.Number, _ = strconv.Atoi(m[1])
-	req.URL = target
-	return nil
+	if isBranchTarget(target) {
+		req.Branch = target
+		return nil
+	}
+	return fallbackf("unsupported pr view target %q", target)
+}
+
+// isBranchTarget is deliberately narrower than "any string": gh's branch
+// lookup accepts whatever it is given, so a target only counts as a branch
+// when it is shaped like one and the daemon's lookup cannot be a typo for
+// something else. Unlike forge.IsBranchName it accepts 40-hex SHAs, which gh
+// resolves as branch names too.
+func isBranchTarget(s string) bool {
+	if !branchTargetRe.MatchString(s) {
+		return false
+	}
+	return !strings.Contains(s, "..") && !strings.Contains(s, "//") &&
+		!strings.HasSuffix(s, "/") && !strings.HasSuffix(s, ".lock")
 }
 
 func parseListOptions(req *Request, flags map[string]string) *Fallback {
