@@ -57,7 +57,7 @@ func TestSkillCommandsMatchCLI(t *testing.T) {
 		case "invalidate":
 			if len(args) != 2 {
 				t.Errorf("forged %s: want exactly one key", strings.Join(args, " "))
-			} else if _, err := parseKey(args[1]); err != nil {
+			} else if _, err := parseKeys(args[1]); err != nil {
 				t.Errorf("forged %s: %v", strings.Join(args, " "), err)
 			}
 		case "hooks":
