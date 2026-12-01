@@ -22,12 +22,22 @@ import (
 	"github.com/noamsto/forged/internal/server"
 )
 
-// TestMain turns the test binary into a helper that runs Run, so a fallback
+// TestMain turns the test binary into a helper that runs the command named by args[0], so a fallback
 // syscall.Exec replaces the helper process rather than the test.
 func TestMain(m *testing.M) {
 	if os.Getenv("GO_WANT_HELPER") == "1" {
 		i := slices.Index(os.Args, "--")
-		os.Exit(Run(os.Args[i+1:], os.Stdout, os.Stderr, os.Getenv))
+		args := os.Args[i+1:]
+		cmd := Run
+		switch args[0] {
+		case "run":
+			cmd = RunCmd
+		case "job":
+			cmd = JobCmd
+		case "checks":
+			cmd = ChecksCmd
+		}
+		os.Exit(cmd(args, os.Stdout, os.Stderr, os.Getenv))
 	}
 	os.Exit(m.Run())
 }

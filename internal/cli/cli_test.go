@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -531,4 +533,157 @@ func TestStatusShowsPausedUntil(t *testing.T) {
 		t.Fatalf("LastRateLimit = %+v, want Method GetMany until %v\n%s", last, until, &stdout)
 	}
 	d.stop(t)
+}
+
+func TestParseKeys(t *testing.T) {
+	repo, err := forge.ParseRepo("o/r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sha := strings.Repeat("a", 40)
+	for _, tc := range []struct {
+		in   string
+		want []forge.Key
+	}{
+		{"o/r", []forge.Key{forge.RepoOpen(repo)}},
+		{"o/r#3", []forge.Key{forge.ChangeKey(repo, 3)}},
+		{"o/r@main", []forge.Key{forge.RefChecksKey(repo, "main"), forge.RunsKey(repo, "main")}},
+		{"o/r@refs/heads/main", []forge.Key{forge.RefChecksKey(repo, "refs/heads/main"), forge.RunsKey(repo, "main")}},
+		{"o/r@HEAD", []forge.Key{forge.RefChecksKey(repo, "HEAD")}},
+		{"o/r@" + sha, []forge.Key{forge.RefChecksKey(repo, sha)}},
+	} {
+		t.Run(tc.in, func(t *testing.T) {
+			got, err := parseKeys(tc.in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("parseKeys(%q) = %v, want %v", tc.in, got, tc.want)
+			}
+		})
+	}
+	for _, in := range []string{"o/r@", "o/r@refs/heads/", "o/r@refs/tags/", "o/r#0", "o/r#x", "justowner@main"} {
+		if _, err := parseKeys(in); err == nil {
+			t.Errorf("parseKeys(%q) succeeded, want error", in)
+		}
+	}
+}
+
+func TestWatchTargetUsageErrors(t *testing.T) {
+	t.Setenv("GH_REPO", "")
+	t.Chdir(t.TempDir())
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"pr and ref", []string{"watch", "-R", "o/r", "--pr", "1", "--ref", "main"}},
+		{"pr and run", []string{"watch", "-R", "o/r", "--pr", "1", "--run", "5"}},
+		{"ref and run", []string{"watch", "-R", "o/r", "--ref", "main", "--run", "5"}},
+		{"run zero", []string{"watch", "-R", "o/r", "--run", "0"}},
+		{"run negative", []string{"watch", "-R", "o/r", "--run", "-3"}},
+		{"run created on run target", []string{"watch", "-R", "o/r", "--run", "5", "--event", "run.created"}},
+		{"pr event on run target", []string{"watch", "-R", "o/r", "--run", "5", "--event", "checks.completed"}},
+		{"pr event on ref target", []string{"watch", "-R", "o/r", "--ref", "main", "--event", "state_changed"}},
+		{"ref event on pr target", []string{"watch", "-R", "o/r", "--pr", "1", "--event", "ref_checks.completed"}},
+		{"run event on repo-wide", []string{"watch", "-R", "o/r", "--event", "run.completed"}},
+		{"ref empty after prefix", []string{"watch", "-R", "o/r", "--ref", "refs/heads/"}},
+		{"ref tags prefix only", []string{"watch", "-R", "o/r", "--ref", "refs/tags/"}},
+		{"run events on HEAD", []string{"watch", "-R", "o/r", "--ref", "HEAD", "--event", "run.created,run.completed"}},
+		{"run events on sha", []string{"watch", "-R", "o/r", "--ref", strings.Repeat("a", 40), "--event", "run.completed"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if got := run(tc.args, &stdout, &stderr); got != 2 {
+				t.Fatalf("exit = %d, want 2; stderr: %s", got, &stderr)
+			}
+		})
+	}
+}
+
+func TestWatchTargetOptions(t *testing.T) {
+	dir, err := os.MkdirTemp("", "fc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "s.sock")
+	t.Setenv("FORGED_SOCKET", sock)
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var queries []url.Values
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		queries = append(queries, r.URL.Query())
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(forge.ChangeEvent{Seq: 1, Type: forge.EventRunCompleted})
+	}), ReadHeaderTimeout: time.Second}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	for _, args := range [][]string{
+		{"watch", "-R", "o/r", "--ref", "refs/heads/main", "--event", "run.completed"},
+		{"watch", "-R", "o/r", "--run", "5"},
+	} {
+		var stdout, stderr bytes.Buffer
+		if got := run(args, &stdout, &stderr); got != 1 {
+			t.Fatalf("%v: exit = %d, want 1; stderr: %s", args, got, &stderr)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(queries) != 2 {
+		t.Fatalf("got %d requests, want 2", len(queries))
+	}
+	if q := queries[0]; q.Get("ref") != "refs/heads/main" || q.Get("run") != "" || q.Get("types") != "run.completed" {
+		t.Errorf("ref query = %v", q)
+	}
+	if q := queries[1]; q.Get("run") != "5" || q.Get("ref") != "" {
+		t.Errorf("run query = %v", q)
+	}
+}
+
+func TestInvalidateRefKeys(t *testing.T) {
+	dir, err := os.MkdirTemp("", "fc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "s.sock")
+	t.Setenv("FORGED_SOCKET", sock)
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kinds []forge.Kind
+	var old bool
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct{ Key forge.Key }
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		kinds = append(kinds, body.Key.Kind)
+		if old && body.Key.Kind != forge.KindRepoOpen && body.Key.Kind != forge.KindChange {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": `unknown key kind "ref_checks"`})
+		}
+	}), ReadHeaderTimeout: time.Second}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	var stdout, stderr bytes.Buffer
+	if got := run([]string{"invalidate", "o/r@main"}, &stdout, &stderr); got != 0 {
+		t.Fatalf("exit = %d, want 0; stderr: %s", got, &stderr)
+	}
+	if want := []forge.Kind{forge.KindRefChecks, forge.KindRuns}; !slices.Equal(kinds, want) {
+		t.Errorf("invalidated kinds = %v, want %v", kinds, want)
+	}
+
+	old, stderr = true, bytes.Buffer{}
+	if got := run([]string{"invalidate", "o/r@main"}, &stdout, &stderr); got != 1 {
+		t.Fatalf("old daemon: exit = %d, want 1; stderr: %s", got, &stderr)
+	}
+	if !strings.Contains(stderr.String(), "forged: daemon is older than this client; restart it") {
+		t.Errorf("stderr = %q", &stderr)
+	}
 }

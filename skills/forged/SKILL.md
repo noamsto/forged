@@ -1,6 +1,6 @@
 ---
 name: forged
-description: Use when reading pull request state, checks, reviews or mergeability, or waiting for CI or reviews, or when configuring `forged hooks` to run local commands on PR events (e.g. remove a merged PR's worktree). Serves `gh pr view|list` from a shared local cache and streams change events.
+description: Use when reading pull request state, checks, reviews or mergeability, or waiting for CI or reviews, or reading workflow runs, Actions jobs or the checks of a branch or commit, or waiting for a build, or when configuring `forged hooks` to run local commands on PR events (e.g. remove a merged PR's worktree). Serves `gh pr view|list` and `gh run list|view` from a shared local cache and streams change events.
 ---
 
 # forged
@@ -94,7 +94,7 @@ without `ReadOptions.Checks`), `checks.omitted: true` means "not fetched", not
 
 Always falls back to `gh`:
 
-- `commits`, base-branch check runs, Actions job runner and steps.
+- `commits`, failed-job logs (`gh run view --log-failed`), `jobs` in `run view --json`.
 - `pr view` with no target or a branch-name target (use a number or PR URL).
 - `--author` values containing `/` or `[bot]` (`app/dependabot`).
 - `gh search prs`, issue commands, anything that writes. For a cross-repo list
@@ -172,6 +172,119 @@ again on reconnect to find it.
 
 ```fish
 forged watch -R noamsto/forged --event state.changed,head.changed
+```
+
+## Workflow runs, jobs and commit checks
+
+Cached like PRs: `--max-age` freshness (30s default, no stale-while-revalidate),
+and the daemon polls an entry only while a `watch` covers it. All three commands
+need `--json`.
+
+- `forged run list|view`: `gh run` shape. `run list` takes `-b`, `-L` (at most
+  100, default 20), `-w`, `-s`, `-e`, `-u`. Fields: `attempt`, `conclusion`,
+  `createdAt`, `databaseId`, `displayTitle`, `event`, `headBranch`, `headSha`,
+  `name`, `number`, `startedAt`, `status`, `updatedAt`, `url`,
+  `workflowDatabaseId`, `workflowName`. Falls back to `gh` for logs,
+  `--json jobs`, other flags and `-L` above 100.
+- `forged job view <id>`: forged only. `completedAt`, `conclusion`, `databaseId`,
+  `name`, `startedAt`, `status`, `steps`, `url`, plus `runnerName`,
+  `runnerGroupName`, `runnerId`, `runId`, `runAttempt`, `headSha`, `labels`. An
+  empty `runnerName` means no runner picked the job up. Jobs are never polled.
+- `forged checks <ref>`: forged only; a branch, tag, full 40-character SHA or
+  `HEAD`. Fields:
+  `ref`, `sha`, `rollup` (`pass|fail|pending|none`), `truncated`,
+  `statusCheckRollup`, `checkRuns` (the last two error when truncated).
+
+```fish
+forged run list -R noamsto/forged -b main -L 5 --json databaseId,status,conclusion,event --max-age 0
+forged run view 1234567890 -R noamsto/forged --json status,conclusion
+forged job view 9876543210 -R noamsto/forged --json runnerName,steps
+forged checks main -R noamsto/forged --json rollup,sha
+```
+
+Caveats:
+
+- `-w`, `-s`, `-e`, `-u` filter the 100 newest runs in the client. If GitHub
+  holds more and fewer than `-L` match, the call falls back to `gh`.
+- `run list -b` and `run.*` events of a branch also include `pull_request` runs
+  from a fork branch of the same name. Filter on `event`; to gate on a commit,
+  prefer `ref_checks.*`.
+- `HEAD` is the default branch's tip on GitHub, not the local checkout. `HEAD`
+  and `main` are separate cache entries, polled separately.
+- Ref checks keep the ref exactly as given: `refs/heads/main` and `main` are
+  separate entries. A same-named tag shadows the branch for the bare name (git
+  resolves tags before heads), so use `refs/heads/main` as the unambiguous form
+  for merge gates. An empty ref (including `refs/heads/`) is rejected (exit 2).
+  `run list -b` and run events still strip `refs/heads/` and `refs/tags/`.
+- A tag of a tag answers not found (an annotated tag is fine).
+- Run events: `run.created` fires once per run (`new` is its status), so a rerun
+  yields only `run.completed` (`new` is the conclusion). A run that starts and
+  ends between polls yields both. Order of the two is not guaranteed.
+- Ref events: `ref_checks.started` and `ref_checks.completed` carry `old`/`new`
+  rollups, `ref` as watched and `sha`, the resolved commit. Actions events have
+  `number` 0, and carry `runId` for runs.
+- `forged watch --ref` with a full 40-character SHA or `HEAD` yields only
+  `ref_checks.*`; passing only `run.*` events there is rejected. A short SHA
+  counts as a branch name for runs, so its `run.*` events never fire; pass the
+  full 40-character SHA.
+- The first poll of a `--ref` watch is a silent baseline, except that it
+  announces completions of runs another entry already held unfinished; match
+  `run.completed` on `runId`.
+- `forged watch` events and `forged hooks` for a repo-wide watch never include
+  actions events.
+- Against an older daemon, `forged watch --ref|--run` and `forged invalidate
+  …@REF` fail with `daemon is older than this client; restart it`; restart it.
+- Re-read after every reconnect, as for PRs.
+
+### Wait for a default-branch build
+
+Same order as for PRs: watch first, then read, then block.
+
+1. Start the watch in the background.
+2. Read with `--max-age 0`. Stop only if `rollup` is `pass` or `fail` and `sha`
+   is the commit you expect (`none` right after a merge means checks have not
+   registered yet). If `rollup` is still `none` for the expected `sha` after a
+   few minutes, the commit has no checks: stop and report that.
+3. Otherwise block on `ref_checks.completed`.
+4. Read again with `--max-age 0` and act on that read.
+
+```fish
+forged watch -R noamsto/forged --ref main --event ref_checks.started,ref_checks.completed
+forged checks main -R noamsto/forged --json rollup,sha --max-age 0
+```
+
+A `ref_checks.completed` can be followed by `ref_checks.started` when slower
+workflows register after a push, as for PRs. After a push, compare `sha` with
+the commit you await: the rollup may still describe the previous one.
+
+### Wait for a dispatched workflow
+
+To hear `run.created` the branch's run list must be cached before the dispatch,
+so seed it with `-b` (a list without `-b` seeds another entry). Order: watch,
+seed, dispatch, wait.
+
+```fish
+forged watch -R noamsto/forged --ref main --event run.created,run.completed
+forged run list -R noamsto/forged -b main -L 5 --json databaseId,status --max-age 0
+```
+
+Dispatch with `gh workflow run`. Events carry no `event` or workflow field, so
+on each `run.created` check `forged run view <runId> -R noamsto/forged --json
+event,workflowName` and keep the `workflow_dispatch` run of your workflow (a
+fork `pull_request` run on a same-named branch also appears). Then block on its
+`run.completed` and read `forged run view <runId> … --max-age 0`.
+
+To wait on a known run, watch first: start
+`forged watch -R noamsto/forged --run 1234567890` in the background, then read
+`forged run view 1234567890 -R noamsto/forged --json status,conclusion --max-age 0`.
+If completed, stop (the watch may stay silent for a run already done).
+Otherwise stop after the first `run.completed` (the watch never exits on its
+own, and a rerun attempt yields another), then read again with `--max-age 0`.
+
+Invalidate after pushing or dispatching if you must see it now:
+
+```fish
+forged invalidate github.com/noamsto/forged@main
 ```
 
 ## Reacting to events with hooks

@@ -18,7 +18,7 @@ type RateLimitEvent struct {
 }
 
 type Stats struct {
-	Keys          int // change and list entries
+	Keys          int // change, list and actions entries
 	Hot           int
 	Warm          int
 	Cold          int
@@ -27,6 +27,7 @@ type Stats struct {
 	Calls         map[string]int            // upstream calls by "<provider key>.<Method>"
 	PausedUntil   map[string]time.Time      // rate-limited providers by key
 	Budget        map[string]forge.Budget   // latest rate-limit budget by provider key
+	RESTBudget    map[string]forge.Budget   // latest REST rate-limit budget by provider key
 	LastRateLimit map[string]RateLimitEvent // latest rate limit hit by provider key
 	ListCalls     map[string]int            // list fetches by "<provider key>.<Method>.<trigger>"
 }
@@ -61,11 +62,11 @@ func (m *meter) begin(provider, method string) func() {
 }
 
 func (c *Cache) Stats() Stats {
-	s := Stats{PausedUntil: map[string]time.Time{}, Budget: map[string]forge.Budget{}}
+	s := Stats{PausedUntil: map[string]time.Time{}, Budget: map[string]forge.Budget{}, RESTBudget: map[string]forge.Budget{}}
 	c.mu.Lock()
 	now := c.o.Clock.Now()
 	members, checksMembers := c.leasedMembers(now), c.checksMembers(now)
-	s.Keys = len(c.changes) + len(c.lists)
+	s.Keys = len(c.changes) + len(c.lists) + len(c.actions)
 	for k, e := range c.changes {
 		switch c.changeTier(now, k, e, members, checksMembers) {
 		case tierHot:
@@ -83,6 +84,13 @@ func (c *Cache) Stats() Stats {
 			s.Cold++
 		}
 	}
+	for k := range c.actions {
+		if c.watched(k) {
+			s.Hot++
+		} else {
+			s.Cold++
+		}
+	}
 	for name := range c.paused {
 		if rl := c.pause(name); rl != nil {
 			s.PausedUntil[name] = rl.RetryAfter
@@ -95,6 +103,11 @@ func (c *Cache) Stats() Stats {
 		if bp, ok := p.(forge.BudgetProvider); ok {
 			if b, ok := bp.Budget(); ok {
 				s.Budget[name] = b
+			}
+		}
+		if bp, ok := p.(forge.RESTBudgetProvider); ok {
+			if b, ok := bp.RESTBudget(); ok {
+				s.RESTBudget[name] = b
 			}
 		}
 	}

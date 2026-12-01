@@ -1,0 +1,77 @@
+{
+  "total_count": 150,
+  "workflow_runs": [
+    {
+      "id": 30433643,
+      "name": "CI",
+      "node_id": "WFR_kwLOAbCdEs8AAAAB30433643",
+      "head_branch": "main",
+      "head_sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+      "path": ".github/workflows/ci.yml",
+      "display_title": "Fix cache eviction",
+      "run_number": 152,
+      "event": "push",
+      "status": "in_progress",
+      "conclusion": null,
+      "workflow_id": 1234567,
+      "check_suite_id": 42030433643,
+      "url": "https://api.github.com/repos/acme/alpha/actions/runs/30433643",
+      "html_url": "https://github.com/acme/alpha/actions/runs/30433643",
+      "pull_requests": [],
+      "created_at": "2026-11-30T10:15:00Z",
+      "updated_at": "2026-11-30T10:16:30Z",
+      "actor": {
+        "login": "octocat",
+        "id": 1,
+        "type": "User",
+        "site_admin": false
+      },
+      "run_attempt": 1,
+      "referenced_workflows": [],
+      "run_started_at": "2026-11-30T10:15:02Z",
+      "triggering_actor": {
+        "login": "octocat",
+        "id": 1,
+        "type": "User",
+        "site_admin": false
+      },
+      "jobs_url": "https://api.github.com/repos/acme/alpha/actions/runs/30433643/jobs"
+    },
+    {
+      "id": 30433642,
+      "name": "CI",
+      "node_id": "WFR_kwLOAbCdEs8AAAAB30433642",
+      "head_branch": "feat/x",
+      "head_sha": "0123456789abcdef0123456789abcdef01234567",
+      "path": ".github/workflows/ci.yml",
+      "display_title": "Add widget",
+      "run_number": 151,
+      "event": "push",
+      "status": "completed",
+      "conclusion": "success",
+      "workflow_id": 1234567,
+      "check_suite_id": 42030433642,
+      "url": "https://api.github.com/repos/acme/alpha/actions/runs/30433642",
+      "html_url": "https://github.com/acme/alpha/actions/runs/30433642",
+      "pull_requests": [],
+      "created_at": "2026-11-30T09:00:00Z",
+      "updated_at": "2026-11-30T09:34:12Z",
+      "actor": {
+        "login": "octocat",
+        "id": 1,
+        "type": "User",
+        "site_admin": false
+      },
+      "run_attempt": 2,
+      "referenced_workflows": [],
+      "run_started_at": "2026-11-30T09:30:00Z",
+      "triggering_actor": {
+        "login": "octocat",
+        "id": 1,
+        "type": "User",
+        "site_admin": false
+      },
+      "jobs_url": "https://api.github.com/repos/acme/alpha/actions/runs/30433642/jobs"
+    }
+  ]
+}

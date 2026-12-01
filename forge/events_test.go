@@ -308,3 +308,47 @@ func TestChangeEventJSONKeys(t *testing.T) {
 		t.Errorf("round trip = %+v, want %+v", back, ev)
 	}
 }
+
+func TestDiffRefChecks(t *testing.T) {
+	cases := []struct {
+		name      string
+		oldRollup forge.Rollup
+		oldSHA    string
+		curRollup forge.Rollup
+		curSHA    string
+		want      []forge.ChangeEvent
+	}{
+		{"none to pending", forge.RollupNone, "aaa", forge.RollupPending, "aaa",
+			[]forge.ChangeEvent{{Type: forge.EventRefChecksStarted, Old: "none", New: "pending"}}},
+		{"pending to pass", forge.RollupPending, "aaa", forge.RollupPass, "aaa",
+			[]forge.ChangeEvent{{Type: forge.EventRefChecksCompleted, Old: "pending", New: "pass"}}},
+		{"pass to pass same sha", forge.RollupPass, "aaa", forge.RollupPass, "aaa", nil},
+		{"pass to pass new sha", forge.RollupPass, "aaa", forge.RollupPass, "bbb",
+			[]forge.ChangeEvent{{Type: forge.EventRefChecksCompleted, Old: "pass", New: "pass"}}},
+		{"pass to fail", forge.RollupPass, "aaa", forge.RollupFail, "aaa",
+			[]forge.ChangeEvent{{Type: forge.EventRefChecksCompleted, Old: "pass", New: "fail"}}},
+		{"pending to pending", forge.RollupPending, "aaa", forge.RollupPending, "aaa", nil},
+		{"pass to pending new sha", forge.RollupPass, "aaa", forge.RollupPending, "bbb",
+			[]forge.ChangeEvent{{Type: forge.EventRefChecksStarted, Old: "pass", New: "pending"}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cur := forge.RefChecks{
+				Repo:   diffRepo,
+				Ref:    "main",
+				SHA:    tc.curSHA,
+				Checks: forge.Checks{Rollup: tc.curRollup},
+			}
+			for i := range tc.want {
+				tc.want[i].Repo = diffRepo
+				tc.want[i].Ref = "main"
+				tc.want[i].SHA = tc.curSHA
+				tc.want[i].URL = "https://github.com/o/r/commit/" + tc.curSHA
+			}
+			got := forge.DiffRefChecks(tc.oldRollup, tc.oldSHA, cur)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("DiffRefChecks = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}

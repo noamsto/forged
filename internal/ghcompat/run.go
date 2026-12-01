@@ -1,7 +1,6 @@
 package ghcompat
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -78,18 +77,7 @@ func serve(req Request, stdout io.Writer, env func(string) string) error {
 		out = shaped
 	}
 
-	// Buffered so a mid-stream jq error leaves stdout empty before gh reruns.
-	var buf bytes.Buffer
-	if req.JQ != "" {
-		err = ApplyJQ(&buf, out, req.JQ)
-	} else {
-		err = Encode(&buf, out, isTTY(stdout))
-	}
-	if err != nil {
-		return err
-	}
-	_, err = stdout.Write(buf.Bytes())
-	return err
+	return emit(stdout, out, req.JQ)
 }
 
 func list(ctx context.Context, c *client.Client, repo forge.RepoRef, req Request, opts client.ReadOptions) ([]forge.Change, error) {
@@ -160,19 +148,30 @@ func readOptions(req Request, env func(string) string) (client.ReadOptions, erro
 		Checks: slices.ContainsFunc(req.Fields, func(f string) bool {
 			return f == "statusCheckRollup" || f == "checkRuns"
 		}),
-		MaxAge: req.MaxAge,
 	}
-	if o.MaxAge != nil {
-		return o, nil
-	}
-	if v := env("FORGED_MAX_AGE"); v != "" {
-		d, err := time.ParseDuration(v)
-		if err != nil {
-			return client.ReadOptions{}, fmt.Errorf("invalid FORGED_MAX_AGE %q", v)
-		}
-		o.MaxAge = &d
+	if err := applyMaxAge(&o, req.MaxAge, env); err != nil {
+		return client.ReadOptions{}, err
 	}
 	return o, nil
+}
+
+// applyMaxAge sets o.MaxAge from the --max-age value, else FORGED_MAX_AGE. It
+// stays nil when neither is set, which means the daemon's default freshness.
+func applyMaxAge(o *client.ReadOptions, flag *time.Duration, env func(string) string) error {
+	if flag != nil {
+		o.MaxAge = flag
+		return nil
+	}
+	v := env("FORGED_MAX_AGE")
+	if v == "" {
+		return nil
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		return fmt.Errorf("invalid FORGED_MAX_AGE %q", v)
+	}
+	o.MaxAge = &d
+	return nil
 }
 
 func isTTY(w io.Writer) bool {

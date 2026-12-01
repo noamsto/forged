@@ -345,3 +345,82 @@ func TestSelectChanges(t *testing.T) {
 		t.Fatal("SelectChanges reordered its input")
 	}
 }
+
+func TestNormalizeRef(t *testing.T) {
+	tests := map[string]string{
+		"refs/heads/main":  "main",
+		"refs/tags/v1":     "v1",
+		"main":             "main",
+		"refs/pull/1/head": "refs/pull/1/head",
+	}
+	for in, want := range tests {
+		t.Run(in, func(t *testing.T) {
+			if got := forge.NormalizeRef(in); got != want {
+				t.Fatalf("NormalizeRef(%q) = %q, want %q", in, got, want)
+			}
+		})
+	}
+}
+
+func TestIsBranchName(t *testing.T) {
+	tests := []struct {
+		ref  string
+		want bool
+	}{
+		{"main", true},
+		{"v1.2", true},
+		{strings.Repeat("a", 39), true},
+		{"", false},
+		{"HEAD", false},
+		{strings.Repeat("a", 40), false},
+		{strings.Repeat("A", 40), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.ref, func(t *testing.T) {
+			if got := forge.IsBranchName(tt.ref); got != tt.want {
+				t.Fatalf("IsBranchName(%q) = %v, want %v", tt.ref, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestRunJSON(t *testing.T) {
+	run := forge.Run{
+		ID:         42,
+		WorkflowID: 7,
+		Branch:     "main",
+		Attempt:    2,
+		Status:     "completed",
+		Conclusion: "success",
+		CreatedAt:  time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
+	}
+	raw, err := json.Marshal(run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"id", "workflowId", "branch", "attempt"} {
+		if _, ok := fields[key]; !ok {
+			t.Fatalf("run JSON has no %q key: %s", key, raw)
+		}
+	}
+	var got forge.Run
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, run) {
+		t.Fatalf("round trip = %+v, want %+v", got, run)
+	}
+}
+
+func TestRunIsCompleted(t *testing.T) {
+	if !(forge.Run{Status: "completed"}).IsCompleted() {
+		t.Fatal("completed run not reported completed")
+	}
+	if (forge.Run{Status: "in_progress"}).IsCompleted() {
+		t.Fatal("in_progress run reported completed")
+	}
+}

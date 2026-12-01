@@ -4,6 +4,7 @@
 package forge
 
 import (
+	"encoding/hex"
 	"fmt"
 	"net/url"
 	"strconv"
@@ -173,6 +174,102 @@ type CheckRun struct {
 	RunID  int64  `json:"runId,omitempty"`
 	RunURL string `json:"runUrl,omitempty"`
 	JobID  int64  `json:"jobId,omitempty"`
+}
+
+// Run is one GitHub Actions workflow run. Status and Conclusion are lowercase
+// as the forge sends them; Conclusion is empty until the run completes.
+type Run struct {
+	ID           int64     `json:"id"`
+	Name         string    `json:"name"`
+	WorkflowID   int64     `json:"workflowId"`
+	WorkflowPath string    `json:"workflowPath"`
+	DisplayTitle string    `json:"displayTitle"`
+	Event        string    `json:"event"`
+	Status       string    `json:"status"`
+	Conclusion   string    `json:"conclusion"`
+	Branch       string    `json:"branch"`
+	SHA          string    `json:"sha"`
+	Number       int       `json:"number"`
+	Attempt      int       `json:"attempt"`
+	URL          string    `json:"url"`
+	Actor        string    `json:"actor"`
+	CreatedAt    time.Time `json:"createdAt"`
+	StartedAt    time.Time `json:"startedAt,omitzero"`
+	UpdatedAt    time.Time `json:"updatedAt"`
+}
+
+func (r Run) IsCompleted() bool { return r.Status == "completed" }
+
+// RunList is a repo's or branch's runs, newest first, at most 100. Truncated
+// means the forge holds more than Runs.
+type RunList struct {
+	Runs      []Run `json:"runs"`
+	Truncated bool  `json:"truncated"`
+}
+
+type JobStep struct {
+	Name        string    `json:"name"`
+	Status      string    `json:"status"`
+	Conclusion  string    `json:"conclusion"`
+	Number      int       `json:"number"`
+	StartedAt   time.Time `json:"startedAt,omitzero"`
+	CompletedAt time.Time `json:"completedAt,omitzero"`
+}
+
+// Job is one job of a workflow run. RunnerName is empty while no runner has
+// picked the job up.
+type Job struct {
+	ID              int64     `json:"id"`
+	RunID           int64     `json:"runId"`
+	RunAttempt      int       `json:"runAttempt"`
+	Name            string    `json:"name"`
+	Status          string    `json:"status"`
+	Conclusion      string    `json:"conclusion"`
+	SHA             string    `json:"sha"`
+	URL             string    `json:"url"`
+	RunnerID        int64     `json:"runnerId"`
+	RunnerName      string    `json:"runnerName"`
+	RunnerGroupName string    `json:"runnerGroupName"`
+	Labels          []string  `json:"labels"`
+	CreatedAt       time.Time `json:"createdAt"`
+	StartedAt       time.Time `json:"startedAt,omitzero"`
+	CompletedAt     time.Time `json:"completedAt,omitzero"`
+	Steps           []JobStep `json:"steps"`
+}
+
+// RefChecks is the commit checks behind a named ref. Ref is as asked and SHA
+// is the commit it resolved to.
+type RefChecks struct {
+	Repo   RepoRef `json:"repo"`
+	Ref    string  `json:"ref"`
+	SHA    string  `json:"sha"`
+	Checks Checks  `json:"checks"`
+}
+
+// NormalizeRef strips one leading refs/heads/ or refs/tags/ so that the full
+// and short forms of a branch or tag name match the same runs. Ref checks do
+// not normalize: they keep the ref as given.
+func NormalizeRef(s string) string {
+	for _, prefix := range []string{"refs/heads/", "refs/tags/"} {
+		if rest, ok := strings.CutPrefix(s, prefix); ok {
+			return rest
+		}
+	}
+	return s
+}
+
+// IsBranchName reports whether ref can name a branch. HEAD and commit SHAs
+// cannot, so their runs are not tied to a branch.
+func IsBranchName(ref string) bool {
+	if ref == "" || ref == "HEAD" {
+		return false
+	}
+	if len(ref) == 40 {
+		if _, err := hex.DecodeString(ref); err == nil {
+			return false
+		}
+	}
+	return true
 }
 
 // ParseJobURL extracts the workflow run and job ids from a GitHub Actions job

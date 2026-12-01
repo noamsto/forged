@@ -3,6 +3,7 @@ package cache
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -251,4 +252,144 @@ func TestWatchChecksRewantedEmitsNoStaleEvent(t *testing.T) {
 	ch, _ := mustSubscribe(t, c, Filter{Repo: repoA})
 	mustRead(t, c, k, checksRead(0))
 	wantNoEvent(t, ch)
+}
+
+func leasedActionKeys(c *Cache) []forge.Key {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var keys []forge.Key
+	for k := range c.actions {
+		keys = append(keys, k)
+	}
+	return keys
+}
+
+func TestFilterRepoWideIgnoresNonPREvent(t *testing.T) {
+	c, clk, _ := newTestCache(t)
+	ch, _ := mustSubscribe(t, c, Filter{Repo: repoA})
+
+	c.mu.Lock()
+	c.emit(clk.Now(), []forge.ChangeEvent{
+		{Type: forge.EventRefChecksStarted, Repo: repoA, Ref: "main"},
+		{Type: forge.EventRunCreated, Repo: repoA, Ref: "main", RunID: 7},
+	})
+	c.mu.Unlock()
+
+	wantNoEvent(t, ch)
+}
+
+func TestSubscribeRefWithRunTypesLeasesOnlyRuns(t *testing.T) {
+	c, _, _ := newTestCache(t)
+	mustSubscribe(t, c, Filter{Repo: repoA, Ref: "main", Types: []forge.EventType{forge.EventRunCompleted}})
+
+	got := leasedActionKeys(c)
+	if len(got) != 1 || got[0] != forge.RunsKey(repoA, "main") {
+		t.Fatalf("leased = %v, want only RunsKey(main)", got)
+	}
+}
+
+func TestSubscribeHeadRefLeasesOnlyRefChecks(t *testing.T) {
+	c, _, _ := newTestCache(t)
+	mustSubscribe(t, c, Filter{Repo: repoA, Ref: "HEAD"})
+
+	got := leasedActionKeys(c)
+	if len(got) != 1 || got[0] != forge.RefChecksKey(repoA, "HEAD") {
+		t.Fatalf("leased = %v, want only RefChecksKey(HEAD)", got)
+	}
+}
+
+func TestSubscribeHeadRefWithOnlyRunTypesIsNoTarget(t *testing.T) {
+	c, _, _ := newTestCache(t)
+	_, cancel, err := c.Subscribe(Filter{Repo: repoA, Ref: "HEAD", Types: []forge.EventType{forge.EventRunCreated}})
+	if !errors.Is(err, ErrNoTarget) {
+		t.Fatalf("err = %v, want ErrNoTarget", err)
+	}
+	if cancel != nil {
+		t.Fatal("cancel returned with an error")
+	}
+}
+
+func TestSubscribeRefDoesNotLeaseRepoOpen(t *testing.T) {
+	c, _, _ := newTestCache(t)
+	mustSubscribe(t, c, Filter{Repo: repoA, Ref: "main"})
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.watched(forge.RepoOpen(repoA)) {
+		t.Fatal("ref subscriber watches RepoOpen")
+	}
+}
+
+func TestSubscribeRunFilterReceivesOnlyItsCompleted(t *testing.T) {
+	c, clk, _ := newTestCache(t)
+	ch, _ := mustSubscribe(t, c, Filter{Repo: repoA, RunID: 7})
+
+	c.mu.Lock()
+	c.emit(clk.Now(), []forge.ChangeEvent{
+		{Type: forge.EventRunCreated, Repo: repoA, Ref: "main", RunID: 7},
+		{Type: forge.EventRunCompleted, Repo: repoA, Ref: "main", RunID: 8},
+		{Type: forge.EventRunCompleted, Repo: repoA, Ref: "main", RunID: 7},
+	})
+	c.mu.Unlock()
+
+	if ev := recvEvent(t, ch); ev.Type != forge.EventRunCompleted || ev.RunID != 7 {
+		t.Fatalf("event = %+v", ev)
+	}
+	wantNoEvent(t, ch)
+}
+
+func TestSubscribeRefFilterReceivesRefEventsOnly(t *testing.T) {
+	c, clk, _ := newTestCache(t)
+	ch, _ := mustSubscribe(t, c, Filter{Repo: repoA, Ref: "main"})
+
+	c.mu.Lock()
+	c.emit(clk.Now(), []forge.ChangeEvent{
+		{Type: forge.EventRefChecksStarted, Repo: repoA, Ref: "dev"},
+		{Type: forge.EventMergeableChanged, Repo: repoA, Number: 1},
+		{Type: forge.EventRunCreated, Repo: repoA, Ref: "main", RunID: 7},
+	})
+	c.mu.Unlock()
+
+	if ev := recvEvent(t, ch); ev.Type != forge.EventRunCreated {
+		t.Fatalf("event = %+v", ev)
+	}
+	wantNoEvent(t, ch)
+}
+
+func TestSubscribeQualifiedRefKeepsRefChecksRawAndRunsNormalised(t *testing.T) {
+	c, clk, _ := newTestCache(t)
+	ch, _ := mustSubscribe(t, c, Filter{Repo: repoA, Ref: "refs/heads/main"})
+
+	got := leasedActionKeys(c)
+	want := []forge.Key{forge.RefChecksKey(repoA, "refs/heads/main"), forge.RunsKey(repoA, "main")}
+	if len(got) != 2 || !slices.Contains(got, want[0]) || !slices.Contains(got, want[1]) {
+		t.Fatalf("leased = %v, want %v", got, want)
+	}
+
+	c.mu.Lock()
+	c.emit(clk.Now(), []forge.ChangeEvent{
+		{Type: forge.EventRefChecksStarted, Repo: repoA, Ref: "main"},
+		{Type: forge.EventRefChecksStarted, Repo: repoA, Ref: "refs/heads/main"},
+		{Type: forge.EventRunCreated, Repo: repoA, Ref: "main", RunID: 7},
+		{Type: forge.EventRunCreated, Repo: repoA, Ref: "refs/heads/main", RunID: 8},
+	})
+	c.mu.Unlock()
+
+	if ev := recvEvent(t, ch); ev.Type != forge.EventRefChecksStarted || ev.Ref != "refs/heads/main" {
+		t.Fatalf("first event = %+v", ev)
+	}
+	if ev := recvEvent(t, ch); ev.Type != forge.EventRunCreated || ev.RunID != 7 {
+		t.Fatalf("second event = %+v", ev)
+	}
+	wantNoEvent(t, ch)
+}
+
+func TestSubscribeActionsUnsupportedHost(t *testing.T) {
+	c, _, _ := newTestCache(t)
+	gitlab := forge.RepoRef{Forge: "gitlab", Host: "gitlab.com", Owner: "o", Name: "r"}
+
+	_, _, err := c.Subscribe(Filter{Repo: gitlab, Ref: "main"})
+	if !errors.Is(err, forge.ErrUnsupported) {
+		t.Fatalf("err = %v, want ErrUnsupported", err)
+	}
 }

@@ -4,8 +4,10 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -17,13 +19,18 @@ import (
 
 var version = "dev"
 
+var errStaleDaemon = errors.New("daemon is older than this client; restart it")
+
 const usage = `usage: forged <command>
 
 commands:
   serve [--socket PATH] [--snapshot PATH] [--lease-ttl D] [--hot-interval D] [--warm-interval D]
   pr view|list ...                gh-compatible, served from the daemon
-  invalidate [host/]owner/repo[#N]  refetch a repo's open list or one change now
-  watch [-R owner/repo] [--pr N] [--event t1,t2] [--since SEQ]
+  run list|view ...               gh-compatible, served from the daemon
+  job view ID --json FIELDS       one workflow job, served from the daemon
+  checks REF --json FIELDS        commit checks behind a ref, served from the daemon
+  invalidate [host/]owner/repo[#N|@REF]  refetch a repo's open list, one change or a ref's checks and runs now
+  watch [-R owner/repo] [--pr N | --ref REF | --run ID] [--event t1,t2] [--since SEQ]
                                   print change events as JSON lines until interrupted
   hooks [--config PATH]           run local commands on forge events (subscriber process)
   status                          print daemon version and stats as JSON
@@ -52,6 +59,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return serve(args[1:], stderr)
 	case "pr":
 		return ghcompat.Run(args, stdout, stderr, os.Getenv)
+	case "run":
+		return ghcompat.RunCmd(args, stdout, stderr, os.Getenv)
+	case "job":
+		return ghcompat.JobCmd(args, stdout, stderr, os.Getenv)
+	case "checks":
+		return ghcompat.ChecksCmd(args, stdout, stderr, os.Getenv)
 	case "invalidate":
 		return invalidate(args[1:], stderr)
 	case "watch":
@@ -71,34 +84,57 @@ func invalidate(args []string, stderr io.Writer) int {
 		_, _ = fmt.Fprint(stderr, usage)
 		return 2
 	}
-	k, err := parseKey(args[0])
+	keys, err := parseKeys(args[0])
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "forged: %v\n%s", err, usage)
 		return 2
 	}
-	if err := client.New("").Invalidate(context.Background(), k); err != nil {
-		_, _ = fmt.Fprintf(stderr, "forged: %v\n", err)
-		return 1
+	c := client.New("")
+	for _, k := range keys {
+		if err := c.Invalidate(context.Background(), k); err != nil {
+			var apiErr *client.APIError
+			if errors.As(err, &apiErr) && apiErr.Status == http.StatusBadRequest && strings.HasPrefix(apiErr.Message, "unknown key kind") {
+				err = errStaleDaemon
+			}
+			_, _ = fmt.Fprintf(stderr, "forged: %v\n", err)
+			return 1
+		}
 	}
 	return 0
 }
 
-// parseKey reads "[host/]owner/repo" as the repo's open list and
-// "[host/]owner/repo#N" as one change.
-func parseKey(s string) (forge.Key, error) {
-	repoPart, num, hasNum := strings.Cut(s, "#")
-	repo, err := forge.ParseRepo(repoPart)
+// parseKeys reads "[host/]owner/repo" as the repo's open list,
+// "[host/]owner/repo#N" as one change and "[host/]owner/repo@REF" as the ref's
+// checks plus, for a branch, its workflow runs.
+func parseKeys(s string) ([]forge.Key, error) {
+	i := strings.IndexAny(s, "#@")
+	if i < 0 {
+		i = len(s)
+	}
+	repo, err := forge.ParseRepo(s[:i])
 	if err != nil {
-		return forge.Key{}, err
+		return nil, err
 	}
-	if !hasNum {
-		return forge.RepoOpen(repo), nil
+	if i == len(s) {
+		return []forge.Key{forge.RepoOpen(repo)}, nil
 	}
-	n, err := strconv.Atoi(num)
+	rest := s[i+1:]
+	if s[i] == '@' {
+		branch := forge.NormalizeRef(rest)
+		if branch == "" {
+			return nil, fmt.Errorf("empty ref in %q", s)
+		}
+		keys := []forge.Key{forge.RefChecksKey(repo, rest)}
+		if forge.IsBranchName(branch) {
+			keys = append(keys, forge.RunsKey(repo, branch))
+		}
+		return keys, nil
+	}
+	n, err := strconv.Atoi(rest)
 	if err != nil || n < 1 {
-		return forge.Key{}, fmt.Errorf("invalid change number %q", num)
+		return nil, fmt.Errorf("invalid change number %q", rest)
 	}
-	return forge.ChangeKey(repo, n), nil
+	return []forge.Key{forge.ChangeKey(repo, n)}, nil
 }
 
 func status(stdout, stderr io.Writer) int {

@@ -90,7 +90,8 @@ start, so the first start after an upgrade begins empty. The conversation
 | Dormant by-branch key | A branch lookup whose changes are all merged or closed, or that came back empty 3 times in a row, is not polled. A read after its lease lapsed, a `focus=1` read or `invalidate` re-heats it. A dormant empty answer is fresh for the reader's max-age, not the 15s negative cap |
 | Cold (unleased) | Not polled; evicted after 1h without a read |
 | Search queries | No probe; refetched every 2m while leased, subject to the quiet back-off |
-| Rate limit | Any 429, or a 403 with `X-RateLimit-Remaining: 0`, a numeric `Retry-After` or a secondary-limit or abuse message, pauses the provider until `Retry-After`, else `X-RateLimit-Reset` (only when remaining is 0), else 1m; reads return the error, polling stops. `forged status` shows the end time as `stats.PausedUntil`; `stats.LastRateLimit` names the call kind (`Method`), limit kind (`primary`/`secondary`) and `Resource` of the latest limit; `stats.Budget` is the GraphQL budget from GitHub's response headers, the bucket GraphQL enforces (`gh api rate_limit` can report another window); `stats.ListCalls` counts list fetches by trigger (`read`, `refresh`, `poll`, `invalidate`; a fetch shared by several callers counts once, under the caller that started it) |
+| Ref checks, runs list, run, job | Read max-age only (30s by default; `max_age=0` fetches now); no stale-while-revalidate and no terminal widening, since a rerun reopens a completed run. Not found is capped at 15s. Refetched every 25s only while a `watch` matches the entry (a completed or absent run every 2m); an unwatched entry costs nothing and is evicted after 1h without a read. Jobs are never polled |
+| Rate limit | Any 429, or a 403 with `X-RateLimit-Remaining: 0`, a numeric `Retry-After` or a secondary-limit or abuse message, pauses the provider until `Retry-After`, else `X-RateLimit-Reset` (only when remaining is 0), else 1m; reads return the error, polling stops. `forged status` shows the end time as `stats.PausedUntil`; `stats.LastRateLimit` names the call kind (`Method`), limit kind (`primary`/`secondary`) and `Resource` of the latest limit; `stats.Budget` is the GraphQL budget from GitHub's response headers, the bucket GraphQL enforces (`gh api rate_limit` can report another window); runs and jobs use REST calls from the `core` bucket, reported as `stats.RESTBudget`, and the pause is provider-wide, so a REST limit also stops GraphQL reads; `stats.ListCalls` counts list fetches by trigger (`read`, `refresh`, `poll`, `invalidate`; a fetch shared by several callers counts once, under the caller that started it) |
 | Failed poll | Exponential backoff, up to 10m |
 
 Caveats and controls:
@@ -123,11 +124,23 @@ JSON over the unix socket. `repo` is `host/owner/name`, for example
 | `GET /v1/search` | `forge`, `q`; optional `limit` (default 30, 1..100), `include=checks` | Changes matching a forge search query |
 | `POST /v1/invalidate` | JSON body `{"key": <forge.Key>}`; the key is validated (kind, repo, number range, branch, query, limit) | `{}` after the refetch |
 | `GET /v1/status` | none | `{"version", "stats"}` |
-| `GET /v1/watch` | `repo`; optional `number` (omit for the whole repo), `types` (comma-separated event types), `since` (sequence number) | Newline-delimited JSON stream of change events (no state snapshot) |
+| `GET /v1/watch` | `repo`; optional `number` (omit for the whole repo), `ref`, `run` (`number`, `ref` and `run` are mutually exclusive), `types` (comma-separated event types), `since` (sequence number) | Newline-delimited JSON stream of change events (no state snapshot); response header `X-Forged-Target: pr`, `ref` or `run` names the target the daemon applied |
+| `GET /v1/ref-checks` | `repo`, `ref` (branch, tag, full 40-character SHA or `HEAD`; kept exactly as given, so `refs/heads/main` and `main` are separate cache entries) | `{"ref", "sha", "checks": {...}, "fetchedAt"}`; `sha` is the resolved commit |
+| `GET /v1/runs` | `repo`; optional `branch` (empty: the whole repo), `limit` (1..100, trims the answer) | `{"runs": [...], "truncated", "fetchedAt"}`, newest first; `truncated` means GitHub holds more than the 100 runs fetched, whatever `limit` is |
+| `GET /v1/run` | `repo`, `id` | `{"run": {...}, "fetchedAt"}` |
+| `GET /v1/job` | `repo`, `id` | `{"job": {...}, "fetchedAt"}` with runner and steps |
 
-The read routes (`changes`, `change`, `search`) also take `max_age` (a Go duration
-such as `1m`, or integer seconds) and `focus=1`. They answer
+The read routes (`changes`, `change`, `search`, `ref-checks`, `runs`, `run`, `job`) also take `max_age` (a Go duration
+such as `1m`, or integer seconds). `focus=1` applies only to the PR routes and
+is ignored by `ref-checks`, `runs`, `run` and `job`. The PR routes answer
 `{"changes": [...], "fetchedAt": "...", "negative": false}`.
+
+`ref-checks` carries the same `checks` object as a change (rollup, `truncated`,
+runs with `id`, `runId`, `jobId`). An annotated tag is peeled one level to its
+commit; a tag of a tag, a tree or a blob is 404. `POST /v1/invalidate` also takes
+the keys `{"kind": "ref-checks", "repo", "ref"}`, `{"kind": "runs", "repo",
+"branch"}` (empty branch: the whole repo), `{"kind": "run" | "job", "repo",
+"id"}`. A provider without Actions support answers 501 on these routes.
 
 `GET /v1/changes` parameters:
 
@@ -164,6 +177,11 @@ Changes also carry `createdAt`, `base.sha`, `mergeCommit`, `closingIssues`
 (`number`, `size`, `baseRef`, `position`; omitted when the change is not
 stacked).
 
+`/v1/watch` answers 400 for an event type that does not apply to the target.
+A `ref` target accepts `ref_checks.*` and `run.*`, a `run` target only
+`run.completed`, a PR target only the PR types. A SHA or `HEAD` `ref` whose
+`types` are all `run.*`, and an empty `ref` (including `refs/heads/`), also get 400.
+
 The API changes only by addition. Clients must ignore unknown response fields
 and the server ignores unknown query parameters, so a client talking to an older
 daemon gets a successful answer that lacks the new data. Clients that depend on
@@ -174,7 +192,7 @@ Errors are `{"error": "..."}` with these codes:
 | Code | Meaning |
 | --- | --- |
 | 400 | Bad or missing parameter, invalid body |
-| 404 | Change not found |
+| 404 | Change, ref, run or job not found |
 | 501 | Operation unsupported by the provider |
 | 502 | Upstream or provider failure (including rate-limit pause) |
 
@@ -187,15 +205,21 @@ curl --unix-socket $XDG_RUNTIME_DIR/forged/forged.sock 'http://x/v1/change?repo=
 ```
 forged serve [--socket PATH] [--snapshot PATH] [--lease-ttl D] [--hot-interval D] [--warm-interval D]
 forged pr view|list ...        # gh-compatible subset
-forged invalidate <host/owner/repo>[#N]
-forged watch [-R owner/repo] [--pr N] [--event t1,t2] [--since SEQ]
+forged run list|view ...       # gh-compatible subset
+forged job view <id> --json F  # forged only
+forged checks <ref> --json F   # forged only
+forged invalidate <host/owner/repo>[#N|@REF]
+forged watch [-R owner/repo] [--pr N | --ref REF | --run ID] [--event t1,t2] [--since SEQ]
 forged hooks [--config PATH]   # run local commands on change events
 forged status                  # daemon version and stats, JSON
 forged version
 ```
 
 `invalidate github.com/o/r#5` refetches one change; `invalidate github.com/o/r`
-invalidates the repo (see Freshness).
+invalidates the repo (see Freshness). `invalidate github.com/o/r@main`
+refetches the checks of `main` and, unless the ref is `HEAD` or a full 40-hex SHA,
+its workflow runs. An older daemon rejects it (`forged: daemon is older than
+this client; restart it`).
 
 ### `pr` is a drop-in for a subset of `gh pr`
 
@@ -256,8 +280,7 @@ Known differences from `gh` in the served fields:
 Falls back to `gh` when:
 
 - the command is not `pr view` or `pr list`, or a flag, field or target is not in
-  the table above: `commits`, base-branch check runs and Actions job runner or
-  steps (REST data), `gh search prs`, issue commands, writes, `pr view` without a
+  the table above: `commits`, `gh search prs`, issue commands, writes, `pr view` without a
   number or URL or with a branch name, and `--author` values containing `/` or
   `[bot]` (bots are stored as bare logins);
 - a field is served but the data is not exact: a truncated check rollup,
@@ -292,19 +315,76 @@ Divergences from `gh`: output is indented on a TTY but not colored; empty
 lists are `[]` rather than `null`; multi-remote repositories are not resolved the
 way `gh` does it.
 
+### `run`, `job` and `checks`
+
+Cached reads of GitHub Actions and of the checks on a commit. All three need
+`--json` with fields, take `-R/--repo`, `--jq/-q` and `--max-age`, and print
+indented JSON on a TTY.
+
+| Command | Notes |
+| --- | --- |
+| `run list` | gh drop-in. `-b/--branch`, `-L/--limit` (default 20, at most 100), `-w/--workflow`, `-s/--status`, `-e/--event`, `-u/--user` |
+| `run view <id>` | gh drop-in. Takes only `-R`, `--json`, `-q`, `--max-age` |
+| `job view <id>` | forged only, no `gh` fallback |
+| `checks <ref>` | forged only, no `gh` fallback. `<ref>` is a branch, tag, full 40-character SHA or `HEAD` |
+
+`run` fields (gh's names and shape): `attempt`, `conclusion`, `createdAt`,
+`databaseId`, `displayTitle`, `event`, `headBranch`, `headSha`, `name`, `number`,
+`startedAt`, `status`, `updatedAt`, `url`, `workflowDatabaseId`, `workflowName`
+(`name` and `workflowName` are both the workflow's name).
+
+`job` fields: `completedAt`, `conclusion`, `databaseId`, `name`, `startedAt`,
+`status`, `steps` (`{completedAt, conclusion, name, number, startedAt, status}`),
+`url`, plus forged-only `runnerName`, `runnerGroupName`, `runnerId`, `runId`,
+`runAttempt`, `headSha`, `labels`. A job no runner picked up has an empty
+`runnerName`.
+
+`checks` fields: `ref` (as asked), `sha` (the resolved commit), `rollup`
+(`pass`, `fail`, `pending` or `none`), `truncated`, `statusCheckRollup` (the
+shape of `pr view`) and `checkRuns` (the shape of `pr view --json checkRuns`).
+Like `pr view`, a truncated list errors on `statusCheckRollup` and `checkRuns`.
+
+`run list` and `run view` fall back to `gh` (`FORGED_NO_FALLBACK=1` errors
+instead) for a subcommand other than `list` or `view`, a flag outside the table
+(`--log`, `--log-failed`, `--web`, `--exit-status`, `--attempt`, `--verbose`),
+no `--json`, a field that is not listed (`jobs`), a non-numeric id, `-L` above
+100, an unresolvable repo, an unavailable or stale daemon, and a failing `--jq`.
+`run view` also falls back when the run is not found, so `gh` prints its own
+error.
+
+The daemon filters only by branch. `-w` (matches the workflow name, file name
+or id), `-s` (matches status or conclusion), `-e` and `-u` (the actor's login)
+are applied by the client to the 100 newest runs, then trimmed to `-L`. When
+GitHub holds more runs than that and fewer than `-L` matched, the answer may be
+incomplete, so the call falls back to `gh`. `-b` and a branch `watch --ref` also
+match `pull_request` runs from a fork branch of the same name: events carry no
+`event` field, so check `forged run view <runId> --json event,workflowName`
+(keep the `workflow_dispatch` run of your workflow), and gate on `ref_checks.*`
+rather than `run.*`.
+
+Ref checks keep the ref exactly as given, so `refs/heads/main` and `main` are
+separate cache entries. Git resolves tags before heads, so a same-named tag
+shadows the bare branch name; the qualified `refs/heads/main` is the
+unambiguous form for merge gates. Runs and branch matching still strip
+`refs/heads/` and `refs/tags/`. An empty ref (including `refs/heads/`) is
+rejected (400, exit 2).
+
 ## Watching changes
 
 `forged watch` prints one JSON change event per line until interrupted. The
 repo comes from `-R`, `GH_REPO` or the git remote; `--pr N` narrows to one PR,
+`--ref REF` to the checks and workflow runs of a branch, tag, full 40-character SHA or `HEAD`,
+`--run ID` to one workflow run (at most one of the three),
 `--event` to a list of types, and `--since SEQ` replays buffered events after
-that sequence number first. There is no `gh` fallback. Exit codes: 0 on
+that sequence number first. A type that does not apply to the target exits 2. There is no `gh` fallback. Exit codes: 0 on
 interrupt, 1 when the daemon is unavailable or the stream ended, 2 on bad usage.
 When the stream ends after events (or with `--since`), stderr prints the
 `--since` to reconnect with; if it ended before any event, stderr says
 `stream ended before any event` with no resume hint.
 
 Events carry `seq`, `type`, `repo`, `number`, `url`, `old`, `new`, `at` and, for
-`review.submitted`, `review`.
+`review.submitted`, `review`. Actions events have `number` 0 and carry `ref`,
+`sha` and, for runs, `runId`.
 
 | Type | Emitted when |
 | --- | --- |
@@ -316,6 +396,10 @@ Events carry `seq`, `type`, `repo`, `number`, `url`, `old`, `new`, `at` and, for
 | `draft.changed` | the PR moves between draft and ready |
 | `head.changed` | the head commit changes |
 | `mergeable.changed` | mergeability changes |
+| `ref_checks.started` | the rollup of the watched ref becomes pending (`old` the previous rollup, `new` `pending`) |
+| `ref_checks.completed` | the rollup is pass or fail and differs from before, or the commit changed (`old`, `new` are rollups; `ref` as watched, `sha` the resolved commit) |
+| `run.created` | a run appears in the branch's run list (`old` empty, `new` its status; `ref` the run's head branch, `sha` its head commit, `runId`) |
+| `run.completed` | a run completes (`old` the previous status, `new` its conclusion; `runId`, `ref`, `sha` as for `run.created`) |
 | `resync` | stream marker, not a change: the cursor fell out of the buffer |
 
 Rules for consumers:
@@ -328,9 +412,58 @@ Rules for consumers:
 - A `checks.completed` can be followed by `checks.started` when slower workflows
   register after a push. Act on the final `--max-age 0` read, not on the first
   `checks.completed`.
-- A repo-wide watch (no `--pr`) hot-polls every open PR of the repo, one batched
+- A repo-wide watch (no `--pr`, `--ref`, `--run`) hot-polls every open PR of the repo, one batched
   fetch every 25s. A newly opened PR emits no event, since it has no baseline;
-  re-list the repo on reconnect.
+  re-list the repo on reconnect. A repo-wide watch and `forged hooks` never
+  receive actions events.
+
+To wait for a default-branch build, watch first, then read, then block:
+
+```fish
+forged watch -R owner/name --ref main --event ref_checks.started,ref_checks.completed &
+forged checks main -R owner/name --json sha,rollup --max-age 0
+```
+
+Stop if `rollup` is `pass` or `fail` and `sha` is the expected commit (`none`
+right after a merge means checks have not registered yet; if `rollup` is still
+`none` for the expected `sha` after a few minutes, the commit has no checks, so
+stop and report that). Otherwise block on `ref_checks.completed`, then read
+again with `--max-age 0`. Use
+`refs/heads/main` instead of `main` when a same-named tag could exist.
+
+Targets and caveats for `--ref` and `--run`:
+
+- `--ref` polls the ref's checks (when `ref_checks.*` is wanted) and, for a
+  branch or tag name, the runs of that branch (when `run.*` is wanted); the first
+  poll is a silent baseline, except that it announces completions of runs
+  another entry already held unfinished (a real completion that may predate the
+  subscription; match `run.completed` on `runId`). A full 40-character SHA or
+  `HEAD` is not a branch, so it yields only `ref_checks.*`, and `--event` with
+  only `run.*` types is rejected for it. A short SHA counts as a branch name for
+  runs, so its `run.*` events never fire; pass the full 40-character SHA.
+- `HEAD` is the default branch's tip on GitHub, not the local checkout. `HEAD`
+  and `main` are separate cache entries, polled separately.
+- The checks of a tag of a tag answer not found.
+- `run.created` fires once per run. A rerun of a known run yields only
+  `run.completed`. A run that starts and finishes between two polls yields both.
+- The order of `run.created` and `run.completed` is not guaranteed across a
+  run's entries; do not assume created arrives first.
+- To hear `run.created` the branch's run list needs a baseline before the
+  dispatch: start `watch --ref`, read `forged run list -b <ref> --max-age 0`,
+  then dispatch. A list without `-b` seeds another entry.
+- `--run ID` streams `run.completed` events for that run and never exits on
+  its own; a rerun attempt yields another. A run completion is announced once
+  per (run, attempt) cache-wide, and events emitted before subscribing are not
+  delivered, so a read before the watch can leave it waiting forever. Watch
+  first: start `forged watch -R owner/name --run ID` in the background, then
+  `forged run view ID --json status,conclusion --max-age 0`; if completed, stop
+  (the watch may stay silent for a run already done); otherwise stop after the
+  first `run.completed`, then read again with `--max-age 0`.
+- Entries are polled only while watched, and an entry unwatched for 1h loses
+  its baseline, so re-read after every (re)connect, as for PRs.
+- Against a daemon that predates these targets, `forged watch` prints
+  `forged: daemon is older than this client; restart it` and exits 1 instead of
+  streaming the repo's PR events.
 
 ## Hooks
 
@@ -524,7 +657,7 @@ editing the config, run `systemctl --user restart forged-hooks`.
 
 [`skills/forged/SKILL.md`](skills/forged/SKILL.md) teaches agents to
 read PR state through `forged pr`, to wait with `forged watch`
-instead of polling, and to point at `forged hooks` for cleanup chores. The flake installs it two ways:
+instead of polling, to read workflow runs, jobs and commit checks, and to point at `forged hooks` for cleanup chores. The flake installs it two ways:
 
 - `nix build .#skill` puts `SKILL.md` at the root of the output.
 - `nix build .#forged` includes it at
@@ -545,7 +678,9 @@ if errors.Is(err, client.ErrUnavailable) {
 
 `Change`, `ListOpen`, `ByBranch`, `List`, `Search`, `Invalidate`, `Status` and `Subscribe`
 (a channel of `forge.ChangeEvent`; number 0 watches the whole repo) map to the routes
-above. `ErrNotFound` means 404; other non-2xx responses are `*APIError`.
+above, as do `RefChecks(ctx, repo, ref, opts)`, `Runs(ctx, repo, client.RunQuery{Branch, Limit}, opts)`,
+`Run(ctx, repo, id, opts)` and `Job(ctx, repo, id, opts)`, which return the value and its
+fetch time. `SubscribeOptions.Ref` and `RunID` select the new watch targets. `ErrNotFound` means 404; other non-2xx responses are `*APIError`.
 
 `List(ctx, repo, client.ListQuery{Head, Author, State, Limit}, opts)` maps to
 `/v1/changes`. `ReadOptions.Checks` sets `include=checks` on `Change`, `List`,
@@ -558,6 +693,11 @@ and `Limit` itself, and returns `ErrStaleDaemon` when the daemon ignored
 `Author` or `Conversation` (an older daemon), as does `Change` for
 `Conversation`. A stale daemon never yields a silently unfiltered or empty
 result; `forged pr` turns the error into the `gh` fallback.
+
+`RefChecks`, `Runs`, `Run`, `Job` and `Subscribe` with `Ref` or `RunID` return
+`ErrStaleDaemon` against a daemon that predates them: a 404 without the daemon's
+JSON error body on the read routes, a watch response without `X-Forged-Target`,
+and a 400 `unknown event type` for a new event type.
 
 ```go
 changes, err := cl.List(ctx, repo, client.ListQuery{Author: "@me", Limit: 20},
@@ -576,8 +716,8 @@ if errors.Is(err, client.ErrStaleDaemon) {
 - `gh event listen`: the provider reports an events capability flag, but no push
   event source is implemented.
 - Forge writes and mutations (hooks run local commands only), PR files and commits,
-  base-branch check runs, Actions job runner and steps, remote daemons, other
-  forges.
+  failed-job logs (`gh run view --log-failed`), `jobs` in `run view --json`,
+  repo-wide run watching, remote daemons, other forges.
 
 ## Development
 

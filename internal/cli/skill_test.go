@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"flag"
 	"io"
 	"os"
 	"regexp"
@@ -31,6 +32,13 @@ func skillCommands(t *testing.T) [][]string {
 	return cmds
 }
 
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
 func TestSkillCommandsMatchCLI(t *testing.T) {
 	cmds := skillCommands(t)
 	seen := map[string]bool{}
@@ -49,15 +57,31 @@ func TestSkillCommandsMatchCLI(t *testing.T) {
 			if fs.NArg() != 0 || wf.repo == "" {
 				t.Errorf("forged %s: needs flags only and -R", strings.Join(args, " "))
 			}
-			for name := range strings.SplitSeq(wf.events, ",") {
-				if wf.events != "" && !slices.Contains(eventTypes, forge.EventType(name)) {
-					t.Errorf("forged %s: unknown event %q", strings.Join(args, " "), name)
+			set := map[string]bool{}
+			fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+			if btoi(set["pr"])+btoi(set["ref"])+btoi(set["run"]) > 1 {
+				t.Errorf("forged %s: at most one of --pr, --ref, --run", strings.Join(args, " "))
+			}
+			ref := forge.NormalizeRef(wf.ref)
+			var types []forge.EventType
+			if wf.events != "" {
+				for name := range strings.SplitSeq(wf.events, ",") {
+					et := forge.EventType(name)
+					if !slices.Contains(eventTypes, et) {
+						t.Errorf("forged %s: unknown event %q", strings.Join(args, " "), name)
+					} else if !appliesTo(et, ref, wf.run) {
+						t.Errorf("forged %s: event %q does not apply to %s", strings.Join(args, " "), name, targetName(ref, wf.run))
+					}
+					types = append(types, et)
 				}
+			}
+			if ref != "" && !forge.IsBranchName(ref) && len(types) > 0 && !slices.ContainsFunc(types, func(et forge.EventType) bool { return !isRunEvent(et) }) {
+				t.Errorf("forged %s: run events need a branch --ref", strings.Join(args, " "))
 			}
 		case "invalidate":
 			if len(args) != 2 {
 				t.Errorf("forged %s: want exactly one key", strings.Join(args, " "))
-			} else if _, err := parseKey(args[1]); err != nil {
+			} else if _, err := parseKeys(args[1]); err != nil {
 				t.Errorf("forged %s: %v", strings.Join(args, " "), err)
 			}
 		case "hooks":
@@ -68,11 +92,23 @@ func TestSkillCommandsMatchCLI(t *testing.T) {
 			if fs.NArg() != 0 {
 				t.Errorf("forged %s: needs flags only", strings.Join(args, " "))
 			}
+		case "run":
+			if _, fb := ghcompat.ParseRun(args); fb != nil {
+				t.Errorf("forged %s: would fall back to gh: %s", strings.Join(args, " "), fb.Reason)
+			}
+		case "job":
+			if _, err := ghcompat.ParseJob(args); err != nil {
+				t.Errorf("forged %s: %v", strings.Join(args, " "), err)
+			}
+		case "checks":
+			if _, err := ghcompat.ParseChecks(args); err != nil {
+				t.Errorf("forged %s: %v", strings.Join(args, " "), err)
+			}
 		default:
 			t.Errorf("forged %s: command not covered by the skill test", strings.Join(args, " "))
 		}
 	}
-	for _, c := range []string{"pr", "watch", "invalidate", "hooks"} {
+	for _, c := range []string{"pr", "run", "job", "checks", "watch", "invalidate", "hooks"} {
 		if !seen[c] {
 			t.Errorf("SKILL.md has no %s example", c)
 		}

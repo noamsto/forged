@@ -112,3 +112,19 @@ type ViewerProvider interface {
 type BudgetProvider interface {
 	Budget() (Budget, bool)
 }
+
+// RESTBudgetProvider is an optional capability: the latest REST rate-limit
+// budget, kept apart from the GraphQL one, false before any.
+type RESTBudgetProvider interface {
+	RESTBudget() (Budget, bool)
+}
+
+// ActionsProvider is an optional capability: providers without GitHub Actions
+// simply do not implement it. An absent ref, run or job returns ErrNotFound.
+type ActionsProvider interface {
+	RefChecks(ctx context.Context, r RepoRef, ref string) (RefChecks, error)
+	// Runs returns at most 100 runs, newest first; branch "" means all branches.
+	Runs(ctx context.Context, r RepoRef, branch string) (RunList, error)
+	Run(ctx context.Context, r RepoRef, id int64) (Run, error)
+	Job(ctx context.Context, r RepoRef, id int64) (Job, error)
+}

@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -235,6 +237,19 @@ func TestBadParamsAre400(t *testing.T) {
 		"/v1/search?forge=github",
 		"/v1/search?forge=github&q=x&limit=zz",
 		"/v1/watch",
+		"/v1/ref-checks?repo=github.com/o/r",
+		"/v1/ref-checks?ref=main",
+		"/v1/ref-checks?repo=github.com/o/r&ref=main&max_age=soon",
+		"/v1/runs",
+		"/v1/runs?repo=github.com/o/r&limit=0",
+		"/v1/runs?repo=github.com/o/r&limit=101",
+		"/v1/runs?repo=github.com/o/r&limit=zz",
+		"/v1/run?repo=github.com/o/r",
+		"/v1/run?repo=github.com/o/r&id=0",
+		"/v1/run?repo=github.com/o/r&id=-3",
+		"/v1/run?repo=github.com/o/r&id=abc",
+		"/v1/job?repo=github.com/o/r&id=0",
+		"/v1/job?id=1",
 	} {
 		if got := rawGet(t, h.sock, path); got != http.StatusBadRequest {
 			t.Errorf("GET %s = %d, want 400", path, got)
@@ -459,6 +474,11 @@ func TestInvalidateRejectsInvalidKeys(t *testing.T) {
 		"query limit 0":       `{"kind":"query","repo":{"forge":"github"},"query":"x","limit":0}`,
 		"query limit 101":     `{"kind":"query","repo":{"forge":"github"},"query":"x","limit":101}`,
 		"query without forge": `{"kind":"query","query":"x","limit":10}`,
+		"ref-checks no ref":   `{"kind":"ref-checks","repo":` + r + `}`,
+		"ref-checks no repo":  `{"kind":"ref-checks","ref":"main"}`,
+		"run id 0":            `{"kind":"run","repo":` + r + `}`,
+		"job id negative":     `{"kind":"job","repo":` + r + `,"id":-1}`,
+		"job no name":         `{"kind":"job","repo":{"forge":"github","host":"github.com","owner":"o"},"id":1}`,
 	}
 	for name, key := range bad {
 		if got := rawPost(t, h.sock, "/v1/invalidate", `{"key":`+key+`}`); got != http.StatusBadRequest {
@@ -823,5 +843,334 @@ func TestStatusReportsPausedUntil(t *testing.T) {
 	}
 	if got := stats.PausedUntil["github/github.com"]; !got.Equal(until) {
 		t.Fatalf("PausedUntil = %v, want %v", got, until)
+	}
+}
+
+func getJSON(t *testing.T, sock, path string, want int) map[string]json.RawMessage {
+	t.Helper()
+	code, body := rawGetBody(t, sock, path)
+	if code != want {
+		t.Fatalf("GET %s = %d, want %d: %s", path, code, want, body)
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(body, &m); err != nil {
+		t.Fatalf("GET %s body %q: %v", path, body, err)
+	}
+	return m
+}
+
+func TestRefChecksRoute(t *testing.T) {
+	h := setup(t)
+	h.fake.SetRefChecks(repo, "main", forge.RefChecks{
+		Repo: repo, Ref: "main", SHA: "abc",
+		Checks: forge.Checks{Rollup: forge.RollupPass, Runs: []forge.CheckRun{{Kind: "check", Name: "build"}}},
+	})
+	m := getJSON(t, h.sock, "/v1/ref-checks?repo=github.com/o/r&ref=main", 200)
+	for _, k := range []string{"ref", "sha", "checks", "fetchedAt"} {
+		if _, ok := m[k]; !ok {
+			t.Errorf("missing key %q in %v", k, m)
+		}
+	}
+	if string(m["sha"]) != `"abc"` || string(m["ref"]) != `"main"` {
+		t.Errorf("ref/sha = %s/%s", m["ref"], m["sha"])
+	}
+
+}
+
+func TestRefChecksKeepsQualifiedRef(t *testing.T) {
+	h := setup(t)
+	h.fake.SetRefChecks(repo, "refs/heads/main", forge.RefChecks{Repo: repo, Ref: "refs/heads/main", SHA: "abc"})
+	m := getJSON(t, h.sock, "/v1/ref-checks?repo=github.com/o/r&ref=refs/heads/main", 200)
+	if string(m["ref"]) != `"refs/heads/main"` {
+		t.Errorf("ref = %s, want refs/heads/main", m["ref"])
+	}
+	getJSON(t, h.sock, "/v1/ref-checks?repo=github.com/o/r&ref=main", 404)
+}
+
+func TestRefChecksRejectsEmptyQualifiedRef(t *testing.T) {
+	h := setup(t)
+	for _, ref := range []string{"refs/heads/", "refs/tags/"} {
+		getJSON(t, h.sock, "/v1/ref-checks?repo=github.com/o/r&ref="+ref, 400)
+	}
+}
+
+func TestRefChecksUnknownRefIsJSON404(t *testing.T) {
+	h := setup(t)
+	m := getJSON(t, h.sock, "/v1/ref-checks?repo=github.com/o/r&ref=nope", 404)
+	if len(m["error"]) == 0 {
+		t.Errorf("404 body has no error: %v", m)
+	}
+}
+
+func TestRunsRoute(t *testing.T) {
+	h := setup(t)
+	m := getJSON(t, h.sock, "/v1/runs?repo=github.com/o/r", 200)
+	if string(m["runs"]) != "[]" || string(m["truncated"]) != "false" {
+		t.Errorf("empty runs = %s truncated=%s", m["runs"], m["truncated"])
+	}
+	if _, ok := m["fetchedAt"]; !ok {
+		t.Error("missing fetchedAt")
+	}
+
+	var runs []forge.Run
+	for i := range 101 {
+		b := "main"
+		if i%2 == 1 {
+			b = "dev"
+		}
+		runs = append(runs, forge.Run{ID: int64(1000 - i), Branch: b})
+	}
+	h.fake.SetRuns(repo, runs)
+
+	decode := func(path string) (got []forge.Run, truncated bool) {
+		m := getJSON(t, h.sock, path+"&max_age=0", 200)
+		if err := json.Unmarshal(m["runs"], &got); err != nil {
+			t.Fatal(err)
+		}
+		return got, string(m["truncated"]) == "true"
+	}
+	got, truncated := decode("/v1/runs?repo=github.com/o/r&limit=3")
+	if len(got) != 3 || !truncated {
+		t.Errorf("limit=3: len=%d truncated=%v, want 3 and truncated by the fetch", len(got), truncated)
+	}
+	got, _ = decode("/v1/runs?repo=github.com/o/r")
+	if len(got) != 100 {
+		t.Errorf("default limit len = %d, want 100", len(got))
+	}
+	got, truncated = decode("/v1/runs?repo=github.com/o/r&branch=refs/heads/dev")
+	if truncated || len(got) != 50 {
+		t.Errorf("branch=dev: len=%d truncated=%v, want 50 false", len(got), truncated)
+	}
+	for _, r := range got {
+		if r.Branch != "dev" {
+			t.Errorf("run %d on branch %q", r.ID, r.Branch)
+		}
+	}
+}
+
+func TestRunRoute(t *testing.T) {
+	h := setup(t)
+	h.fake.SetRuns(repo, []forge.Run{{ID: 7, Name: "ci", Branch: "main"}})
+	m := getJSON(t, h.sock, "/v1/run?repo=github.com/o/r&id=7", 200)
+	var run forge.Run
+	if err := json.Unmarshal(m["run"], &run); err != nil || run.ID != 7 || run.Name != "ci" {
+		t.Errorf("run = %+v err=%v", run, err)
+	}
+	if _, ok := m["fetchedAt"]; !ok {
+		t.Error("missing fetchedAt")
+	}
+	m = getJSON(t, h.sock, "/v1/run?repo=github.com/o/r&id=8", 404)
+	if len(m["error"]) == 0 {
+		t.Errorf("404 body has no error: %v", m)
+	}
+}
+
+func TestJobRoute(t *testing.T) {
+	h := setup(t)
+	h.fake.SetJob(repo, forge.Job{ID: 9, RunID: 7, Name: "build"})
+	m := getJSON(t, h.sock, "/v1/job?repo=github.com/o/r&id=9", 200)
+	var job forge.Job
+	if err := json.Unmarshal(m["job"], &job); err != nil || job.ID != 9 || job.Name != "build" {
+		t.Errorf("job = %+v err=%v", job, err)
+	}
+	if _, ok := m["fetchedAt"]; !ok {
+		t.Error("missing fetchedAt")
+	}
+	getJSON(t, h.sock, "/v1/job?repo=github.com/o/r&id=10", 404)
+}
+
+func TestInvalidateByBranchKeepsBranchVerbatim(t *testing.T) {
+	h := setup(t)
+	ctx := context.Background()
+	h.fake.SetChanges(repo, []forge.Change{change(1, "refs/heads/x")})
+	if _, err := h.cl.ByBranch(ctx, repo, "refs/heads/x", client.ReadOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	keys := func() int {
+		st, err := h.cl.Status(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var stats cache.Stats
+		if err := json.Unmarshal(st.Stats, &stats); err != nil {
+			t.Fatal(err)
+		}
+		return stats.Keys
+	}
+	before := keys()
+	if err := h.cl.Invalidate(ctx, forge.ByBranch(repo, "refs/heads/x")); err != nil {
+		t.Fatal(err)
+	}
+	if after := keys(); after != before {
+		t.Errorf("Keys = %d after invalidating the by-branch key, want %d: the branch was rewritten", after, before)
+	}
+}
+
+func TestInvalidateActionsKeys(t *testing.T) {
+	h := setup(t)
+	h.fake.SetRefChecks(repo, "main", forge.RefChecks{Repo: repo, Ref: "main", SHA: "abc"})
+	h.fake.SetRuns(repo, []forge.Run{{ID: 7, Branch: "main"}})
+	h.fake.SetJob(repo, forge.Job{ID: 9, RunID: 7})
+	for _, k := range []forge.Key{
+		forge.RefChecksKey(repo, "main"),
+		forge.RefChecksKey(repo, "refs/heads/main"),
+		forge.RunsKey(repo, ""),
+		forge.RunsKey(repo, "refs/heads/main"),
+		forge.RunKey(repo, 7),
+		forge.JobKey(repo, 9),
+	} {
+		if err := h.cl.Invalidate(context.Background(), k); err != nil {
+			t.Errorf("Invalidate(%v): %v", k, err)
+		}
+	}
+}
+
+type rawWatch struct {
+	resp *http.Response
+	sc   *bufio.Scanner
+}
+
+func openWatch(t *testing.T, sock, query string) (int, *rawWatch) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(watchCtx(t))
+	t.Cleanup(cancel)
+	hc := &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", sock)
+		},
+	}}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://forged/v1/watch?repo=github.com/o/r&"+query, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = resp.Body.Close() })
+	return resp.StatusCode, &rawWatch{resp: resp, sc: bufio.NewScanner(resp.Body)}
+}
+
+func (w *rawWatch) next(t *testing.T) forge.ChangeEvent {
+	t.Helper()
+	got := make(chan forge.ChangeEvent, 1)
+	go func() {
+		var ev forge.ChangeEvent
+		if w.sc.Scan() {
+			_ = json.Unmarshal(w.sc.Bytes(), &ev)
+		}
+		got <- ev
+	}()
+	select {
+	case ev := <-got:
+		return ev
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for watch event")
+	}
+	return forge.ChangeEvent{}
+}
+
+func TestWatchTargetHeader(t *testing.T) {
+	h := setup(t)
+	for query, want := range map[string]string{
+		"number=1":                            "pr",
+		"":                                    "pr",
+		"ref=main":                            "ref",
+		"ref=refs/heads/main":                 "ref",
+		"run=5":                               "run",
+		"run=5&types=run.completed":           "run",
+		"ref=HEAD&types=ref_checks.completed": "ref",
+	} {
+		code, w := openWatch(t, h.sock, query)
+		if code != http.StatusOK {
+			t.Errorf("watch %q = %d, want 200", query, code)
+			continue
+		}
+		if got := w.resp.Header.Get("X-Forged-Target"); got != want {
+			t.Errorf("watch %q X-Forged-Target = %q, want %q", query, got, want)
+		}
+	}
+}
+
+func TestWatchTargetRejectsBadParams(t *testing.T) {
+	h := setup(t)
+	for query, msg := range map[string]string{
+		"ref=main&number=1":                        "",
+		"run=5&number=1":                           "",
+		"ref=main&run=5":                           "",
+		"run=0":                                    "",
+		"run=-3":                                   "",
+		"run=abc":                                  "",
+		"types=run.created&run=5":                  `event type "run.created" does not apply to this target`,
+		"types=ref_checks.completed&number=1":      `event type "ref_checks.completed" does not apply to this target`,
+		"types=ref_checks.completed":               `event type "ref_checks.completed" does not apply to this target`,
+		"types=state.changed&ref=main":             `event type "state.changed" does not apply to this target`,
+		"types=bogus&ref=main":                     `unknown event type "bogus"`,
+		"ref=refs/heads/":                          `invalid ref "refs/heads/"`,
+		"ref=refs/tags/":                           `invalid ref "refs/tags/"`,
+		"ref=HEAD&types=run.completed":             "run events need a branch ref",
+		"ref=HEAD&types=run.created,run.completed": "run events need a branch ref",
+		"ref=0123456789abcdef0123456789abcdef01234567&types=run.created": "run events need a branch ref",
+	} {
+		code, w := openWatch(t, h.sock, query)
+		if code != http.StatusBadRequest {
+			t.Errorf("watch %q = %d, want 400", query, code)
+			continue
+		}
+		body, err := io.ReadAll(w.resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var e struct{ Error string }
+		if err := json.Unmarshal(body, &e); err != nil {
+			t.Fatalf("decode %s: %v", body, err)
+		}
+		if !strings.Contains(e.Error, msg) {
+			t.Errorf("watch %q error = %q, want it to contain %q", query, e.Error, msg)
+		}
+	}
+}
+
+func TestWatchRefEndToEnd(t *testing.T) {
+	h := setup(t)
+	hot := cache.DefaultOptions().HotInterval
+	ctx := context.Background()
+	rc := func(r forge.Rollup) forge.RefChecks {
+		return forge.RefChecks{Repo: repo, Ref: "main", SHA: "abc", Checks: forge.Checks{Rollup: r}}
+	}
+	h.fake.SetRefChecks(repo, "main", rc(forge.RollupPending))
+
+	var prTypes []string
+	for _, ty := range []forge.EventType{
+		forge.EventChecksStarted, forge.EventChecksCompleted, forge.EventReviewSubmitted,
+		forge.EventReviewDecisionChanged, forge.EventStateChanged, forge.EventDraftChanged,
+		forge.EventHeadChanged, forge.EventMergeableChanged,
+	} {
+		prTypes = append(prTypes, string(ty))
+	}
+	_, prWatch := openWatch(t, h.sock, "types="+strings.Join(prTypes, ","))
+	_, w := openWatch(t, h.sock, "ref=main&types=ref_checks.completed")
+
+	h.clk.Advance(hot)
+	h.cache.Tick(ctx) // seeds the baseline
+	h.fake.SetRefChecks(repo, "main", rc(forge.RollupPass))
+	h.clk.Advance(hot)
+	h.cache.Tick(ctx)
+
+	ev := w.next(t)
+	if ev.Type != forge.EventRefChecksCompleted || ev.Repo != repo || ev.Ref != "main" || ev.Number != 0 || ev.Old != "pending" || ev.New != "pass" {
+		t.Fatalf("event = %+v", ev)
+	}
+
+	got := make(chan struct{})
+	go func() {
+		if prWatch.sc.Scan() {
+			close(got)
+		}
+	}()
+	select {
+	case <-got:
+		t.Fatalf("repo-wide PR watch received %s", prWatch.sc.Bytes())
+	case <-time.After(200 * time.Millisecond):
 	}
 }

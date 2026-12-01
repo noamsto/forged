@@ -477,3 +477,255 @@ func TestChecksRequestParams(t *testing.T) {
 		}
 	}
 }
+
+func actionsHandler(got *captured, body any) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got.mu.Lock()
+		got.path, got.query = r.URL.Path, r.URL.Query()
+		got.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(body)
+	})
+}
+
+func TestRefChecks(t *testing.T) {
+	var got captured
+	at := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	cl := client.New(serve(t, actionsHandler(&got, map[string]any{
+		"ref": "main", "sha": "abc", "checks": forge.Checks{}, "fetchedAt": at,
+	})))
+	maxAge := time.Minute
+	rc, fetched, err := cl.RefChecks(context.Background(), repo, "main", client.ReadOptions{MaxAge: &maxAge})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, q := got.get()
+	if path != "/v1/ref-checks" || q.Get("repo") != "github.com/o/r" || q.Get("ref") != "main" || q.Get("max_age") != "1m0s" {
+		t.Fatalf("request = %s?%v", path, q)
+	}
+	if rc.Repo != repo || rc.Ref != "main" || rc.SHA != "abc" || !fetched.Equal(at) {
+		t.Fatalf("RefChecks = %+v, %v", rc, fetched)
+	}
+}
+
+func TestRuns(t *testing.T) {
+	var got captured
+	at := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	cl := client.New(serve(t, actionsHandler(&got, map[string]any{
+		"runs": []forge.Run{{ID: 5, Branch: "main"}}, "truncated": true, "fetchedAt": at,
+	})))
+	ctx := context.Background()
+
+	rl, fetched, err := cl.Runs(ctx, repo, client.RunQuery{Branch: "main", Limit: 5}, client.ReadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, q := got.get()
+	if path != "/v1/runs" || q.Get("repo") != "github.com/o/r" || q.Get("branch") != "main" || q.Get("limit") != "5" || q.Has("max_age") {
+		t.Fatalf("request = %s?%v", path, q)
+	}
+	if len(rl.Runs) != 1 || rl.Runs[0].ID != 5 || !rl.Truncated || !fetched.Equal(at) {
+		t.Fatalf("Runs = %+v, %v", rl, fetched)
+	}
+
+	if _, _, err := cl.Runs(ctx, repo, client.RunQuery{}, client.ReadOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, q = got.get(); q.Has("branch") || q.Has("limit") {
+		t.Fatalf("zero RunQuery sent %v", q)
+	}
+}
+
+func TestRun(t *testing.T) {
+	var got captured
+	at := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	cl := client.New(serve(t, actionsHandler(&got, map[string]any{
+		"run": forge.Run{ID: 42, Status: "completed"}, "fetchedAt": at,
+	})))
+	maxAge := time.Duration(0)
+	run, fetched, err := cl.Run(context.Background(), repo, 42, client.ReadOptions{MaxAge: &maxAge})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, q := got.get()
+	if path != "/v1/run" || q.Get("repo") != "github.com/o/r" || q.Get("id") != "42" || q.Get("max_age") != "0s" {
+		t.Fatalf("request = %s?%v", path, q)
+	}
+	if run.ID != 42 || run.Status != "completed" || !fetched.Equal(at) {
+		t.Fatalf("Run = %+v, %v", run, fetched)
+	}
+}
+
+func TestJob(t *testing.T) {
+	var got captured
+	at := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	cl := client.New(serve(t, actionsHandler(&got, map[string]any{
+		"job": forge.Job{ID: 9, RunnerName: "r1", Steps: []forge.JobStep{{Name: "s", Number: 1}}}, "fetchedAt": at,
+	})))
+	job, fetched, err := cl.Job(context.Background(), repo, 9, client.ReadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, q := got.get()
+	if path != "/v1/job" || q.Get("repo") != "github.com/o/r" || q.Get("id") != "9" {
+		t.Fatalf("request = %s?%v", path, q)
+	}
+	if job.ID != 9 || job.RunnerName != "r1" || len(job.Steps) != 1 || !fetched.Equal(at) {
+		t.Fatalf("Job = %+v, %v", job, fetched)
+	}
+}
+
+func TestStaleDaemonOnRouteMissing(t *testing.T) {
+	ctx := context.Background()
+	plain := client.New(serve(t, http.NotFoundHandler()))
+	calls := map[string]func() error{
+		"RefChecks": func() error { _, _, err := plain.RefChecks(ctx, repo, "main", client.ReadOptions{}); return err },
+		"Runs":      func() error { _, _, err := plain.Runs(ctx, repo, client.RunQuery{}, client.ReadOptions{}); return err },
+		"Run":       func() error { _, _, err := plain.Run(ctx, repo, 1, client.ReadOptions{}); return err },
+		"Job":       func() error { _, _, err := plain.Job(ctx, repo, 1, client.ReadOptions{}); return err },
+	}
+	for name, call := range calls {
+		err := call()
+		if !errors.Is(err, client.ErrStaleDaemon) {
+			t.Errorf("%s with plain-text 404: err = %v, want ErrStaleDaemon", name, err)
+		}
+	}
+
+	if _, err := plain.Change(ctx, repo, 1, client.ReadOptions{}); !errors.Is(err, client.ErrNotFound) {
+		t.Errorf("Change with plain-text 404: err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestJSONNotFoundIsNotStale(t *testing.T) {
+	ctx := context.Background()
+	cl := client.New(serve(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "not found"})
+	})))
+	calls := map[string]func() error{
+		"RefChecks": func() error { _, _, err := cl.RefChecks(ctx, repo, "main", client.ReadOptions{}); return err },
+		"Runs":      func() error { _, _, err := cl.Runs(ctx, repo, client.RunQuery{}, client.ReadOptions{}); return err },
+		"Run":       func() error { _, _, err := cl.Run(ctx, repo, 1, client.ReadOptions{}); return err },
+		"Job":       func() error { _, _, err := cl.Job(ctx, repo, 1, client.ReadOptions{}); return err },
+	}
+	for name, call := range calls {
+		err := call()
+		if !errors.Is(err, client.ErrNotFound) || errors.Is(err, client.ErrStaleDaemon) {
+			t.Errorf("%s with JSON 404: err = %v, want ErrNotFound only", name, err)
+		}
+	}
+}
+
+func TestRoundTripActionsAgainstRealServer(t *testing.T) {
+	fake := forgetest.New()
+	o := cache.DefaultOptions()
+	o.Clock = clock.NewFake(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC))
+	o.BatchWindow = 0
+	c := cache.New(map[string]forge.Provider{"github/github.com": fake}, o)
+	fake.SetRuns(repo, []forge.Run{{ID: 3, Branch: "main"}, {ID: 2, Branch: "dev"}, {ID: 1, Branch: "main"}})
+	fake.SetJob(repo, forge.Job{ID: 8, RunID: 3})
+	fake.SetRefChecks(repo, "main", forge.RefChecks{Repo: repo, Ref: "main", SHA: "abc"})
+
+	cl := client.New(serve(t, server.New(c, "v1")))
+	ctx := context.Background()
+
+	rl, fetched, err := cl.Runs(ctx, repo, client.RunQuery{Branch: "main", Limit: 1}, client.ReadOptions{})
+	if err != nil || len(rl.Runs) != 1 || rl.Runs[0].ID != 3 || fetched.IsZero() {
+		t.Fatalf("Runs = %+v, %v, %v", rl, fetched, err)
+	}
+	if _, _, err := cl.Run(ctx, repo, 3, client.ReadOptions{}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if job, _, err := cl.Job(ctx, repo, 8, client.ReadOptions{}); err != nil || job.RunID != 3 {
+		t.Fatalf("Job = %+v, %v", job, err)
+	}
+	if rc, _, err := cl.RefChecks(ctx, repo, "main", client.ReadOptions{}); err != nil || rc.SHA != "abc" || rc.Repo != repo {
+		t.Fatalf("RefChecks = %+v, %v", rc, err)
+	}
+	if _, _, err := cl.Run(ctx, repo, 999, client.ReadOptions{}); !errors.Is(err, client.ErrNotFound) || errors.Is(err, client.ErrStaleDaemon) {
+		t.Fatalf("missing run: err = %v, want ErrNotFound only", err)
+	}
+}
+
+func TestSubscribeSendsRefAndRun(t *testing.T) {
+	var got captured
+	sock := serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got.mu.Lock()
+		got.path, got.query = r.URL.Path, r.URL.Query()
+		got.mu.Unlock()
+		w.Header().Set("X-Forged-Target", "ref")
+		_ = json.NewEncoder(w).Encode(forge.ChangeEvent{Seq: 1, Type: forge.EventRefChecksCompleted, Repo: repo})
+	}))
+	cl := client.New(sock)
+	ctx := context.Background()
+
+	ch, err := cl.Subscribe(ctx, client.SubscribeOptions{Repo: repo, Ref: "main", Types: []forge.EventType{forge.EventRefChecksCompleted}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev := <-ch; ev.Type != forge.EventRefChecksCompleted {
+		t.Fatalf("event = %+v", ev)
+	}
+	if _, q := got.get(); q.Get("ref") != "main" || q.Has("run") || q.Has("number") {
+		t.Fatalf("ref request = %v", q)
+	}
+
+	if _, err := cl.Subscribe(ctx, client.SubscribeOptions{Repo: repo, RunID: 42}); err != nil {
+		t.Fatal(err)
+	}
+	if _, q := got.get(); q.Get("run") != "42" || q.Has("ref") {
+		t.Fatalf("run request = %v", q)
+	}
+}
+
+func TestSubscribeOldDaemonIsStale(t *testing.T) {
+	ctx := context.Background()
+	stream := client.New(serve(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(forge.ChangeEvent{Seq: 1, Type: forge.EventResync})
+	})))
+	for name, o := range map[string]client.SubscribeOptions{
+		"Ref":   {Repo: repo, Ref: "main"},
+		"RunID": {Repo: repo, RunID: 5},
+	} {
+		if _, err := stream.Subscribe(ctx, o); !errors.Is(err, client.ErrStaleDaemon) {
+			t.Errorf("%s against headerless stream: err = %v, want ErrStaleDaemon", name, err)
+		}
+	}
+
+	reject := client.New(serve(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": `unknown event type "run.completed"`})
+	})))
+	for name, o := range map[string]client.SubscribeOptions{
+		"Ref":      {Repo: repo, Ref: "main", Types: []forge.EventType{forge.EventRunCompleted}},
+		"RunID":    {Repo: repo, RunID: 5, Types: []forge.EventType{forge.EventRunCompleted}},
+		"new type": {Repo: repo, Number: 3, Types: []forge.EventType{forge.EventRunCompleted}},
+	} {
+		if _, err := reject.Subscribe(ctx, o); !errors.Is(err, client.ErrStaleDaemon) {
+			t.Errorf("%s against rejecting daemon: err = %v, want ErrStaleDaemon", name, err)
+		}
+	}
+}
+
+func TestSubscribePROnOldDaemonUnchanged(t *testing.T) {
+	ctx := context.Background()
+	stream := client.New(serve(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(forge.ChangeEvent{Seq: 1, Type: forge.EventStateChanged, Repo: repo, Number: 3})
+	})))
+	ch, err := stream.Subscribe(ctx, client.SubscribeOptions{Repo: repo, Number: 3})
+	if err != nil {
+		t.Fatalf("PR subscribe without header: %v", err)
+	}
+	if ev := <-ch; ev.Number != 3 {
+		t.Fatalf("event = %+v", ev)
+	}
+
+	reject := client.New(serve(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": `unknown event type "bogus"`})
+	})))
+	_, err = reject.Subscribe(ctx, client.SubscribeOptions{Repo: repo, Number: 3, Types: []forge.EventType{"bogus"}})
+	var apiErr *client.APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest || errors.Is(err, client.ErrStaleDaemon) {
+		t.Fatalf("err = %v, want plain 400 APIError", err)
+	}
+}
