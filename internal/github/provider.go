@@ -46,13 +46,18 @@ type Provider struct {
 	probedMu sync.Mutex
 	probed   map[forge.RepoRef]struct{}
 
-	budgetMu  sync.Mutex
-	budget    forge.Budget
-	hasBudget bool
+	// budgetMu guards both slots. Each is written only by its own transport:
+	// X-RateLimit-Resource is not trusted to route a response to a slot.
+	budgetMu      sync.Mutex
+	budget        forge.Budget
+	hasBudget     bool
+	restBudget    forge.Budget
+	hasRESTBudget bool
 }
 
 var _ forge.Provider = (*Provider)(nil)
 var _ forge.BudgetProvider = (*Provider)(nil)
+var _ forge.RESTBudgetProvider = (*Provider)(nil)
 
 func New(o Options) *Provider {
 	if o.GraphQLURL == "" {
@@ -181,7 +186,11 @@ func (p *Provider) post(ctx context.Context, query string, vars map[string]any) 
 	if err != nil {
 		return out, err
 	}
-	p.noteBudget(resp.Header)
+	if b, ok := parseBudget(resp.Header, time.Now()); ok {
+		p.budgetMu.Lock()
+		p.budget, p.hasBudget = b, true
+		p.budgetMu.Unlock()
+	}
 	if resp.StatusCode != http.StatusOK {
 		if rl := rateLimitError(resp, body); rl != nil {
 			return out, rl
@@ -230,10 +239,28 @@ func (p *Provider) Budget() (forge.Budget, bool) {
 	return p.budget, p.hasBudget
 }
 
-func (p *Provider) noteBudget(h http.Header) {
+// RESTBudget returns the REST rate-limit budget from the latest REST response
+// that carried rate-limit headers.
+func (p *Provider) RESTBudget() (forge.Budget, bool) {
+	p.budgetMu.Lock()
+	defer p.budgetMu.Unlock()
+	return p.restBudget, p.hasRESTBudget
+}
+
+func (p *Provider) noteRESTBudget(h http.Header) {
+	b, ok := parseBudget(h, time.Now())
+	if !ok {
+		return
+	}
+	p.budgetMu.Lock()
+	defer p.budgetMu.Unlock()
+	p.restBudget, p.hasRESTBudget = b, true
+}
+
+func parseBudget(h http.Header, now time.Time) (forge.Budget, bool) {
 	remaining, err := strconv.Atoi(h.Get("X-RateLimit-Remaining"))
 	if err != nil {
-		return
+		return forge.Budget{}, false
 	}
 	limit, _ := strconv.Atoi(h.Get("X-RateLimit-Limit"))
 	used, _ := strconv.Atoi(h.Get("X-RateLimit-Used"))
@@ -241,17 +268,14 @@ func (p *Provider) noteBudget(h http.Header) {
 	if reset, err := strconv.ParseInt(h.Get("X-RateLimit-Reset"), 10, 64); err == nil {
 		resetAt = time.Unix(reset, 0)
 	}
-	p.budgetMu.Lock()
-	defer p.budgetMu.Unlock()
-	p.budget = forge.Budget{
+	return forge.Budget{
 		Resource:   h.Get("X-RateLimit-Resource"),
 		Limit:      limit,
 		Remaining:  remaining,
 		Used:       used,
 		Reset:      resetAt,
-		ObservedAt: time.Now(),
-	}
-	p.hasBudget = true
+		ObservedAt: now,
+	}, true
 }
 
 func newRateLimitError(h http.Header, body []byte, retryAfter time.Time) *forge.RateLimitError {
