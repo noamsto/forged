@@ -1,21 +1,30 @@
 package cache
 
 import (
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/noamsto/forged/forge"
 )
 
+// ErrNoTarget is returned by Subscribe when an actions filter selects nothing
+// to watch.
+var ErrNoTarget = errors.New("cache: filter selects no watchable key")
+
 // liveBuffer is the room a subscriber channel has for live events beyond its replay.
 const liveBuffer = 256
 
 // Filter selects the events a subscriber receives. Number 0 means the whole
 // repo, empty Types every type; with HasSince, buffered events after Since are
-// replayed first.
+// replayed first. A non-empty Ref or non-zero RunID selects an actions target
+// instead of the repo's changes.
 type Filter struct {
 	Repo     forge.RepoRef
 	Number   int
+	Ref      string
+	RunID    int64
 	Types    []forge.EventType
 	Since    uint64
 	HasSince bool
@@ -27,6 +36,9 @@ func (f Filter) matches(k forge.Key) bool {
 	if k.Repo != f.Repo {
 		return false
 	}
+	if f.isActions() {
+		return slices.Contains(f.actionKeys(), k)
+	}
 	switch k.Kind {
 	case forge.KindChange:
 		return f.Number == 0 || f.Number == k.Number
@@ -37,9 +49,43 @@ func (f Filter) matches(k forge.Key) bool {
 	}
 }
 
+func (f Filter) isActions() bool { return f.Ref != "" || f.RunID != 0 }
+
+// actionKeys is the actions keys an actions target keeps leased; nil for a PR
+// target.
+func (f Filter) actionKeys() []forge.Key {
+	switch {
+	case f.RunID != 0:
+		return []forge.Key{forge.RunKey(f.Repo, f.RunID)}
+	case f.Ref != "":
+		var keys []forge.Key
+		if f.wantsPrefix("ref_checks.") {
+			keys = append(keys, forge.RefChecksKey(f.Repo, f.Ref))
+		}
+		if f.wantsPrefix("run.") && forge.IsBranchName(f.Ref) {
+			keys = append(keys, forge.RunsKey(f.Repo, f.Ref))
+		}
+		return keys
+	}
+	return nil
+}
+
 func (f Filter) matchesEvent(ev forge.ChangeEvent) bool {
-	return ev.Repo == f.Repo && (f.Number == 0 || f.Number == ev.Number) &&
-		(len(f.Types) == 0 || slices.Contains(f.Types, ev.Type))
+	if ev.Repo != f.Repo {
+		return false
+	}
+	var ok bool
+	switch {
+	case f.RunID != 0:
+		ok = ev.RunID == f.RunID && ev.Type == forge.EventRunCompleted
+	case f.Ref != "":
+		t := string(ev.Type)
+		ok = ev.Ref == f.Ref && ev.Number == 0 &&
+			(strings.HasPrefix(t, "ref_checks.") || strings.HasPrefix(t, "run."))
+	default:
+		ok = ev.Number > 0 && (f.Number == 0 || f.Number == ev.Number)
+	}
+	return ok && (len(f.Types) == 0 || slices.Contains(f.Types, ev.Type))
 }
 
 func (f Filter) key() forge.Key {
@@ -59,14 +105,31 @@ type subscriber struct {
 // its channel closed and should resubscribe with its last seq as Since; cancel
 // stops delivery and closes the channel.
 func (c *Cache) Subscribe(f Filter) (<-chan forge.ChangeEvent, func(), error) {
-	k := f.key()
-	if _, err := c.provider(k); err != nil {
+	var leased []forge.Key
+	var err error
+	if f.isActions() {
+		pk := forge.RefChecksKey(f.Repo, f.Ref)
+		if f.RunID != 0 {
+			pk = forge.RunKey(f.Repo, f.RunID)
+		}
+		if _, _, err = c.actionsProvider(pk); err != nil {
+			return nil, nil, err
+		}
+		if leased = f.actionKeys(); len(leased) == 0 {
+			return nil, nil, fmt.Errorf("ref %q with these types: %w", f.Ref, ErrNoTarget)
+		}
+	} else if _, err = c.provider(f.key()); err != nil {
 		return nil, nil, err
 	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if k.IsList() {
+	if f.isActions() {
+		now := c.o.Clock.Now()
+		for _, k := range leased {
+			c.actionEntry(k).lastRead = now
+		}
+	} else if k := f.key(); k.IsList() {
 		c.listEntry(k)
 	} else {
 		c.changeEntry(k)
@@ -86,6 +149,10 @@ func (c *Cache) Subscribe(f Filter) (<-chan forge.ChangeEvent, func(), error) {
 	return s.ch, func() {
 		c.mu.Lock()
 		defer c.mu.Unlock()
+		now := c.o.Clock.Now()
+		for _, k := range leased {
+			c.actionEntry(k).lastRead = now
+		}
 		if _, ok := c.subs[s]; ok {
 			delete(c.subs, s)
 			close(s.ch)
@@ -117,5 +184,11 @@ func (c *Cache) subWantsChecks(k forge.Key) bool {
 func (f Filter) wantsChecks() bool {
 	return len(f.Types) == 0 || slices.ContainsFunc(f.Types, func(t forge.EventType) bool {
 		return strings.HasPrefix(string(t), "checks.")
+	})
+}
+
+func (f Filter) wantsPrefix(p string) bool {
+	return len(f.Types) == 0 || slices.ContainsFunc(f.Types, func(t forge.EventType) bool {
+		return strings.HasPrefix(string(t), p)
 	})
 }
