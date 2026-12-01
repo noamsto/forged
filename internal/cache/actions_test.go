@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/noamsto/forged/forge"
+	"github.com/noamsto/forged/internal/clock"
 	"github.com/noamsto/forged/internal/forgetest"
 )
 
@@ -551,4 +552,238 @@ func TestStatsRESTBudget(t *testing.T) {
 	if got := c.Stats().RESTBudget[provKey]; got != b {
 		t.Fatalf("RESTBudget = %+v, want %+v", got, b)
 	}
+}
+
+// runRig is a cache with a ref watcher on main (run events) and a repo-wide PR
+// watcher, which must never see a run event.
+type runRig struct {
+	t    *testing.T
+	c    *Cache
+	clk  *clock.Fake
+	fake *forgetest.Fake
+	ref  <-chan forge.ChangeEvent
+	pr   <-chan forge.ChangeEvent
+}
+
+func newRunRig(t *testing.T) *runRig {
+	t.Helper()
+	c, clk, fake := newTestCache(t)
+	r := &runRig{t: t, c: c, clk: clk, fake: fake}
+	r.ref, _ = mustSubscribe(t, c, Filter{Repo: repoA, Ref: "main", Types: []forge.EventType{forge.EventRunCreated, forge.EventRunCompleted}})
+	r.pr, _ = mustSubscribe(t, c, Filter{Repo: repoA})
+	t.Cleanup(func() { wantNoEvent(t, r.pr) })
+	return r
+}
+
+// poll lets the watched hot entries come due and polls them.
+func (r *runRig) poll() {
+	r.clk.Advance(r.c.o.HotInterval)
+	r.c.Tick(context.Background())
+}
+
+// step moves the clock without making any entry due.
+func (r *runRig) step() { r.clk.Advance(time.Second) }
+
+func (r *runRig) readRun(id int64) {
+	r.t.Helper()
+	r.step()
+	if _, _, err := r.c.ReadRun(context.Background(), repoA, id, maxAge(0)); err != nil {
+		r.t.Fatalf("ReadRun(%d): %v", id, err)
+	}
+}
+
+func (r *runRig) readRuns(branch string) {
+	r.t.Helper()
+	r.step()
+	mustReadRuns(r.t, r.c, branch, maxAge(0))
+}
+
+func wantRunEvent(t *testing.T, ch <-chan forge.ChangeEvent, typ forge.EventType, id int64, new string) {
+	t.Helper()
+	ev := recvEvent(t, ch)
+	if ev.Type != typ || ev.RunID != id || ev.New != new || ev.Ref != "main" || ev.Number != 0 {
+		t.Fatalf("event = %+v, want %s for run %d (new %q) on main", ev, typ, id, new)
+	}
+}
+
+func TestRunEventsCreatedOnNewRun(t *testing.T) {
+	r := newRunRig(t)
+	r.fake.SetRuns(repoA, nil)
+	r.c.Tick(context.Background())
+	wantNoEvent(t, r.ref)
+
+	r.fake.SetRuns(repoA, []forge.Run{testRun(1, "in_progress", "", 1, runsT0)})
+	r.poll()
+	wantRunEvent(t, r.ref, forge.EventRunCreated, 1, "in_progress")
+	wantNoEvent(t, r.ref)
+}
+
+func TestRunEventsCompletedOnTransition(t *testing.T) {
+	r := newRunRig(t)
+	r.fake.SetRuns(repoA, []forge.Run{testRun(1, "in_progress", "", 1, runsT0)})
+	r.c.Tick(context.Background())
+	wantNoEvent(t, r.ref)
+
+	r.fake.SetRuns(repoA, []forge.Run{testRun(1, "completed", "success", 1, runsT0)})
+	r.poll()
+	wantRunEvent(t, r.ref, forge.EventRunCompleted, 1, "success")
+	wantNoEvent(t, r.ref)
+}
+
+func TestRunWatcherGetsCompletedExactlyOnce(t *testing.T) {
+	r := newRunRig(t)
+	ch, _ := mustSubscribe(t, r.c, Filter{Repo: repoA, RunID: 1})
+	r.fake.SetRuns(repoA, []forge.Run{testRun(1, "in_progress", "", 1, runsT0)})
+	r.c.Tick(context.Background())
+	wantNoEvent(t, ch)
+
+	r.fake.SetRuns(repoA, []forge.Run{testRun(1, "completed", "success", 1, runsT0)})
+	r.poll()
+	wantRunEvent(t, ch, forge.EventRunCompleted, 1, "success")
+	r.clk.Advance(r.c.o.WarmInterval)
+	r.c.Tick(context.Background())
+	wantNoEvent(t, ch)
+}
+
+func TestRunEventsCompletionViaRunReadBeforeListPoll(t *testing.T) {
+	r := newRunRig(t)
+	r.fake.SetRuns(repoA, nil)
+	r.c.Tick(context.Background())
+
+	r.fake.SetRun(repoA, testRun(1, "in_progress", "", 1, runsT0))
+	r.readRun(1)
+	wantNoEvent(t, r.ref)
+
+	r.fake.SetRun(repoA, testRun(1, "completed", "success", 1, runsT0))
+	r.readRun(1)
+	wantRunEvent(t, r.ref, forge.EventRunCompleted, 1, "success")
+
+	r.fake.SetRuns(repoA, []forge.Run{testRun(1, "completed", "success", 1, runsT0)})
+	r.poll()
+	wantRunEvent(t, r.ref, forge.EventRunCreated, 1, "completed")
+	wantNoEvent(t, r.ref)
+}
+
+func TestRunEventsCompletedSeededElsewhereStillAnnouncedByList(t *testing.T) {
+	seeds := map[string]func(r *runRig){
+		"repo-wide list": func(r *runRig) { r.readRuns("") },
+		"single run":     func(r *runRig) { r.readRun(1) },
+	}
+	for name, seed := range seeds {
+		t.Run(name, func(t *testing.T) {
+			r := newRunRig(t)
+			r.fake.SetRuns(repoA, nil)
+			r.c.Tick(context.Background())
+
+			r.fake.SetRuns(repoA, []forge.Run{testRun(1, "completed", "success", 1, runsT0)})
+			seed(r)
+			wantNoEvent(t, r.ref)
+
+			r.poll()
+			wantRunEvent(t, r.ref, forge.EventRunCreated, 1, "completed")
+			wantRunEvent(t, r.ref, forge.EventRunCompleted, 1, "success")
+			wantNoEvent(t, r.ref)
+		})
+	}
+}
+
+func TestRunEventsSingleRunReadBetweenListPollsKeepsCreated(t *testing.T) {
+	r := newRunRig(t)
+	r.fake.SetRuns(repoA, nil)
+	r.c.Tick(context.Background())
+
+	r.fake.SetRuns(repoA, []forge.Run{testRun(1, "in_progress", "", 1, runsT0)})
+	r.readRun(1)
+	wantNoEvent(t, r.ref)
+
+	r.poll()
+	wantRunEvent(t, r.ref, forge.EventRunCreated, 1, "in_progress")
+	wantNoEvent(t, r.ref)
+}
+
+func TestRunEventsAbsentToCompletedInOnePoll(t *testing.T) {
+	r := newRunRig(t)
+	r.fake.SetRuns(repoA, nil)
+	r.c.Tick(context.Background())
+
+	r.fake.SetRuns(repoA, []forge.Run{testRun(1, "completed", "success", 1, runsT0)})
+	r.poll()
+	wantRunEvent(t, r.ref, forge.EventRunCreated, 1, "completed")
+	wantRunEvent(t, r.ref, forge.EventRunCompleted, 1, "success")
+	wantNoEvent(t, r.ref)
+}
+
+func TestRunEventsLaggingListNeverRegresses(t *testing.T) {
+	t.Run("same attempt", func(t *testing.T) {
+		r := newRunRig(t)
+		r.fake.SetRuns(repoA, []forge.Run{testRun(1, "in_progress", "", 1, runsT0)})
+		r.c.Tick(context.Background())
+
+		r.fake.SetRun(repoA, testRun(1, "completed", "success", 1, runsT0))
+		r.readRun(1)
+		wantRunEvent(t, r.ref, forge.EventRunCompleted, 1, "success")
+
+		r.poll()
+		wantNoEvent(t, r.ref)
+	})
+
+	t.Run("lower attempt", func(t *testing.T) {
+		r := newRunRig(t)
+		r.fake.SetRuns(repoA, nil)
+		r.c.Tick(context.Background())
+
+		r.fake.SetRuns(repoA, []forge.Run{testRun(1, "completed", "success", 1, runsT0)})
+		r.readRuns("")
+		r.fake.SetRun(repoA, testRun(1, "in_progress", "", 2, runsT0))
+		r.readRun(1)
+		wantNoEvent(t, r.ref)
+
+		r.poll()
+		wantRunEvent(t, r.ref, forge.EventRunCreated, 1, "completed")
+		wantNoEvent(t, r.ref)
+
+		r.fake.SetRun(repoA, testRun(1, "completed", "failure", 2, runsT0))
+		r.fake.SetRuns(repoA, []forge.Run{testRun(1, "completed", "failure", 2, runsT0)})
+		r.poll()
+		wantRunEvent(t, r.ref, forge.EventRunCompleted, 1, "failure")
+		wantNoEvent(t, r.ref)
+	})
+}
+
+func TestRunEventsSharedBaselineDeliversCompletedOnce(t *testing.T) {
+	for _, tickFirst := range []bool{false, true} {
+		name := "read then tick"
+		if tickFirst {
+			name = "tick then read"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := newRunRig(t)
+			run := mustSubscribeRun(t, r.c, 1)
+			r.fake.SetRuns(repoA, []forge.Run{testRun(1, "in_progress", "", 1, runsT0)})
+			r.readRuns("main")
+			r.readRuns("")
+			r.readRun(1)
+			wantNoEvent(t, r.ref)
+			wantNoEvent(t, run)
+
+			r.fake.SetRuns(repoA, []forge.Run{testRun(1, "completed", "success", 1, runsT0)})
+			if tickFirst {
+				r.poll()
+				r.readRuns("")
+			} else {
+				r.readRuns("")
+				r.poll()
+			}
+			wantRunEvent(t, r.ref, forge.EventRunCompleted, 1, "success")
+			wantRunEvent(t, run, forge.EventRunCompleted, 1, "success")
+			wantNoEvent(t, r.ref)
+			wantNoEvent(t, run)
+		})
+	}
+}
+
+func mustSubscribeRun(t *testing.T, c *Cache, id int64) <-chan forge.ChangeEvent {
+	t.Helper()
+	ch, _ := mustSubscribe(t, c, Filter{Repo: repoA, RunID: id})
+	return ch
 }
