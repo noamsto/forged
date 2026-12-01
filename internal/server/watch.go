@@ -47,8 +47,12 @@ func (s *server) watch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if v := q.Get("ref"); v != "" {
-		f.Ref = forge.NormalizeRef(v)
+	if q.Has("ref") {
+		f.Ref = q.Get("ref")
+		if forge.NormalizeRef(f.Ref) == "" {
+			writeError(w, badf("invalid ref %q", f.Ref))
+			return
+		}
 	}
 	if v := q.Get("run"); v != "" {
 		if f.RunID, err = strconv.ParseInt(v, 10, 64); err != nil || f.RunID <= 0 {
@@ -81,7 +85,7 @@ func (s *server) watch(w http.ResponseWriter, r *http.Request) {
 			f.Types = append(f.Types, t)
 		}
 	}
-	if f.Ref != "" && !forge.IsBranchName(f.Ref) && len(f.Types) > 0 && slices.IndexFunc(f.Types, func(t forge.EventType) bool { return !isRunEvent(t) }) < 0 {
+	if f.Ref != "" && !forge.IsBranchName(forge.NormalizeRef(f.Ref)) && len(f.Types) > 0 && slices.IndexFunc(f.Types, func(t forge.EventType) bool { return !isRunEvent(t) }) < 0 {
 		writeError(w, badf("run events need a branch ref"))
 		return
 	}

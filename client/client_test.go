@@ -638,7 +638,7 @@ func TestRoundTripActionsAgainstRealServer(t *testing.T) {
 	if job, _, err := cl.Job(ctx, repo, 8, client.ReadOptions{}); err != nil || job.RunID != 3 {
 		t.Fatalf("Job = %+v, %v", job, err)
 	}
-	if rc, _, err := cl.RefChecks(ctx, repo, "refs/heads/main", client.ReadOptions{}); err != nil || rc.SHA != "abc" || rc.Repo != repo {
+	if rc, _, err := cl.RefChecks(ctx, repo, "main", client.ReadOptions{}); err != nil || rc.SHA != "abc" || rc.Repo != repo {
 		t.Fatalf("RefChecks = %+v, %v", rc, err)
 	}
 	if _, _, err := cl.Run(ctx, repo, 999, client.ReadOptions{}); !errors.Is(err, client.ErrNotFound) || errors.Is(err, client.ErrStaleDaemon) {

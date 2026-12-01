@@ -120,13 +120,13 @@ func parseKeys(s string) ([]forge.Key, error) {
 	}
 	rest := s[i+1:]
 	if s[i] == '@' {
-		ref := forge.NormalizeRef(rest)
-		if ref == "" {
+		branch := forge.NormalizeRef(rest)
+		if branch == "" {
 			return nil, fmt.Errorf("empty ref in %q", s)
 		}
-		keys := []forge.Key{forge.RefChecksKey(repo, ref)}
-		if forge.IsBranchName(ref) {
-			keys = append(keys, forge.RunsKey(repo, ref))
+		keys := []forge.Key{forge.RefChecksKey(repo, rest)}
+		if forge.IsBranchName(branch) {
+			keys = append(keys, forge.RunsKey(repo, branch))
 		}
 		return keys, nil
 	}

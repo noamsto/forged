@@ -99,7 +99,7 @@ func watch(args []string, stdout, stderr io.Writer) int {
 			targets++
 		}
 	}
-	if fs.NArg() != 0 || *pr < 0 || targets > 1 || (set["ref"] && wf.ref == "") || (set["run"] && wf.run < 1) {
+	if fs.NArg() != 0 || *pr < 0 || targets > 1 || (set["ref"] && forge.NormalizeRef(wf.ref) == "") || (set["run"] && wf.run < 1) {
 		_, _ = fmt.Fprint(stderr, usage)
 		return 2
 	}
@@ -134,7 +134,7 @@ func watch(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	opts := client.SubscribeOptions{Repo: repo, Number: *pr, Ref: ref, RunID: wf.run, Types: types}
+	opts := client.SubscribeOptions{Repo: repo, Number: *pr, Ref: wf.ref, RunID: wf.run, Types: types}
 	fs.Visit(func(f *flag.Flag) {
 		if f.Name == "since" {
 			opts.Since = since

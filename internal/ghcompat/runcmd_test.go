@@ -219,7 +219,7 @@ func TestJobCmdDaemonDownFails(t *testing.T) {
 
 func TestChecksCmdRollupAndSHA(t *testing.T) {
 	e := newRunEnv(t)
-	e.serve(t).SetRefChecks(runRepo, "main", forge.RefChecks{Ref: "main", SHA: "abc123", Checks: forge.Checks{Rollup: forge.RollupPass}})
+	e.serve(t).SetRefChecks(runRepo, "refs/heads/main", forge.RefChecks{Ref: "refs/heads/main", SHA: "abc123", Checks: forge.Checks{Rollup: forge.RollupPass}})
 	code, stdout, stderr := e.run(t, "checks", "refs/heads/main", "--json", "rollup,sha")
 	if code != 0 {
 		t.Fatalf("exit = %d, stderr: %s", code, stderr)
@@ -227,6 +227,15 @@ func TestChecksCmdRollupAndSHA(t *testing.T) {
 	want := `{"rollup":"pass","sha":"abc123"}` + "\n"
 	if stdout != want {
 		t.Errorf("stdout = %q, want %q", stdout, want)
+	}
+}
+
+func TestChecksCmdRejectsEmptyQualifiedRef(t *testing.T) {
+	e := newRunEnv(t)
+	for _, ref := range []string{"refs/heads/", "refs/tags/"} {
+		if code, _, stderr := e.run(t, "checks", ref, "--json", "sha"); code != 2 {
+			t.Errorf("checks %s: exit = %d, want 2; stderr: %s", ref, code, stderr)
+		}
 	}
 }
 

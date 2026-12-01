@@ -548,7 +548,7 @@ func TestParseKeys(t *testing.T) {
 		{"o/r", []forge.Key{forge.RepoOpen(repo)}},
 		{"o/r#3", []forge.Key{forge.ChangeKey(repo, 3)}},
 		{"o/r@main", []forge.Key{forge.RefChecksKey(repo, "main"), forge.RunsKey(repo, "main")}},
-		{"o/r@refs/heads/main", []forge.Key{forge.RefChecksKey(repo, "main"), forge.RunsKey(repo, "main")}},
+		{"o/r@refs/heads/main", []forge.Key{forge.RefChecksKey(repo, "refs/heads/main"), forge.RunsKey(repo, "main")}},
 		{"o/r@HEAD", []forge.Key{forge.RefChecksKey(repo, "HEAD")}},
 		{"o/r@" + sha, []forge.Key{forge.RefChecksKey(repo, sha)}},
 	} {
@@ -562,7 +562,7 @@ func TestParseKeys(t *testing.T) {
 			}
 		})
 	}
-	for _, in := range []string{"o/r@", "o/r#0", "o/r#x", "justowner@main"} {
+	for _, in := range []string{"o/r@", "o/r@refs/heads/", "o/r@refs/tags/", "o/r#0", "o/r#x", "justowner@main"} {
 		if _, err := parseKeys(in); err == nil {
 			t.Errorf("parseKeys(%q) succeeded, want error", in)
 		}
@@ -586,6 +586,8 @@ func TestWatchTargetUsageErrors(t *testing.T) {
 		{"pr event on ref target", []string{"watch", "-R", "o/r", "--ref", "main", "--event", "state_changed"}},
 		{"ref event on pr target", []string{"watch", "-R", "o/r", "--pr", "1", "--event", "ref_checks.completed"}},
 		{"run event on repo-wide", []string{"watch", "-R", "o/r", "--event", "run.completed"}},
+		{"ref empty after prefix", []string{"watch", "-R", "o/r", "--ref", "refs/heads/"}},
+		{"ref tags prefix only", []string{"watch", "-R", "o/r", "--ref", "refs/tags/"}},
 		{"run events on HEAD", []string{"watch", "-R", "o/r", "--ref", "HEAD", "--event", "run.created,run.completed"}},
 		{"run events on sha", []string{"watch", "-R", "o/r", "--ref", strings.Repeat("a", 40), "--event", "run.completed"}},
 	} {
@@ -635,7 +637,7 @@ func TestWatchTargetOptions(t *testing.T) {
 	if len(queries) != 2 {
 		t.Fatalf("got %d requests, want 2", len(queries))
 	}
-	if q := queries[0]; q.Get("ref") != "main" || q.Get("run") != "" || q.Get("types") != "run.completed" {
+	if q := queries[0]; q.Get("ref") != "refs/heads/main" || q.Get("run") != "" || q.Get("types") != "run.completed" {
 		t.Errorf("ref query = %v", q)
 	}
 	if q := queries[1]; q.Get("run") != "5" || q.Get("ref") != "" {

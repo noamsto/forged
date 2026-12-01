@@ -875,9 +875,22 @@ func TestRefChecksRoute(t *testing.T) {
 		t.Errorf("ref/sha = %s/%s", m["ref"], m["sha"])
 	}
 
-	getJSON(t, h.sock, "/v1/ref-checks?repo=github.com/o/r&ref=refs/heads/main", 200)
-	if n := h.fake.Calls("RefChecks"); n != 1 {
-		t.Errorf("RefChecks calls = %d, want 1 for main and refs/heads/main", n)
+}
+
+func TestRefChecksKeepsQualifiedRef(t *testing.T) {
+	h := setup(t)
+	h.fake.SetRefChecks(repo, "refs/heads/main", forge.RefChecks{Repo: repo, Ref: "refs/heads/main", SHA: "abc"})
+	m := getJSON(t, h.sock, "/v1/ref-checks?repo=github.com/o/r&ref=refs/heads/main", 200)
+	if string(m["ref"]) != `"refs/heads/main"` {
+		t.Errorf("ref = %s, want refs/heads/main", m["ref"])
+	}
+	getJSON(t, h.sock, "/v1/ref-checks?repo=github.com/o/r&ref=main", 404)
+}
+
+func TestRefChecksRejectsEmptyQualifiedRef(t *testing.T) {
+	h := setup(t)
+	for _, ref := range []string{"refs/heads/", "refs/tags/"} {
+		getJSON(t, h.sock, "/v1/ref-checks?repo=github.com/o/r&ref="+ref, 400)
 	}
 }
 
@@ -964,6 +977,33 @@ func TestJobRoute(t *testing.T) {
 		t.Error("missing fetchedAt")
 	}
 	getJSON(t, h.sock, "/v1/job?repo=github.com/o/r&id=10", 404)
+}
+
+func TestInvalidateByBranchKeepsBranchVerbatim(t *testing.T) {
+	h := setup(t)
+	ctx := context.Background()
+	h.fake.SetChanges(repo, []forge.Change{change(1, "refs/heads/x")})
+	if _, err := h.cl.ByBranch(ctx, repo, "refs/heads/x", client.ReadOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	keys := func() int {
+		st, err := h.cl.Status(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var stats cache.Stats
+		if err := json.Unmarshal(st.Stats, &stats); err != nil {
+			t.Fatal(err)
+		}
+		return stats.Keys
+	}
+	before := keys()
+	if err := h.cl.Invalidate(ctx, forge.ByBranch(repo, "refs/heads/x")); err != nil {
+		t.Fatal(err)
+	}
+	if after := keys(); after != before {
+		t.Errorf("Keys = %d after invalidating the by-branch key, want %d: the branch was rewritten", after, before)
+	}
 }
 
 func TestInvalidateActionsKeys(t *testing.T) {
@@ -1066,6 +1106,8 @@ func TestWatchTargetRejectsBadParams(t *testing.T) {
 		"types=ref_checks.completed":               `event type "ref_checks.completed" does not apply to this target`,
 		"types=state.changed&ref=main":             `event type "state.changed" does not apply to this target`,
 		"types=bogus&ref=main":                     `unknown event type "bogus"`,
+		"ref=refs/heads/":                          `invalid ref "refs/heads/"`,
+		"ref=refs/tags/":                           `invalid ref "refs/tags/"`,
 		"ref=HEAD&types=run.completed":             "run events need a branch ref",
 		"ref=HEAD&types=run.created,run.completed": "run events need a branch ref",
 		"ref=0123456789abcdef0123456789abcdef01234567&types=run.created": "run events need a branch ref",

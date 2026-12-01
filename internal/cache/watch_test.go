@@ -3,6 +3,7 @@ package cache
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -351,6 +352,34 @@ func TestSubscribeRefFilterReceivesRefEventsOnly(t *testing.T) {
 
 	if ev := recvEvent(t, ch); ev.Type != forge.EventRunCreated {
 		t.Fatalf("event = %+v", ev)
+	}
+	wantNoEvent(t, ch)
+}
+
+func TestSubscribeQualifiedRefKeepsRefChecksRawAndRunsNormalised(t *testing.T) {
+	c, clk, _ := newTestCache(t)
+	ch, _ := mustSubscribe(t, c, Filter{Repo: repoA, Ref: "refs/heads/main"})
+
+	got := leasedActionKeys(c)
+	want := []forge.Key{forge.RefChecksKey(repoA, "refs/heads/main"), forge.RunsKey(repoA, "main")}
+	if len(got) != 2 || !slices.Contains(got, want[0]) || !slices.Contains(got, want[1]) {
+		t.Fatalf("leased = %v, want %v", got, want)
+	}
+
+	c.mu.Lock()
+	c.emit(clk.Now(), []forge.ChangeEvent{
+		{Type: forge.EventRefChecksStarted, Repo: repoA, Ref: "main"},
+		{Type: forge.EventRefChecksStarted, Repo: repoA, Ref: "refs/heads/main"},
+		{Type: forge.EventRunCreated, Repo: repoA, Ref: "main", RunID: 7},
+		{Type: forge.EventRunCreated, Repo: repoA, Ref: "refs/heads/main", RunID: 8},
+	})
+	c.mu.Unlock()
+
+	if ev := recvEvent(t, ch); ev.Type != forge.EventRefChecksStarted || ev.Ref != "refs/heads/main" {
+		t.Fatalf("first event = %+v", ev)
+	}
+	if ev := recvEvent(t, ch); ev.Type != forge.EventRunCreated || ev.RunID != 7 {
+		t.Fatalf("second event = %+v", ev)
 	}
 	wantNoEvent(t, ch)
 }

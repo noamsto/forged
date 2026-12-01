@@ -300,8 +300,9 @@ func (s *server) invalidate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	body.Key.Ref = forge.NormalizeRef(body.Key.Ref)
-	body.Key.Branch = forge.NormalizeRef(body.Key.Branch)
+	if body.Key.Kind == forge.KindRuns {
+		body.Key.Branch = forge.NormalizeRef(body.Key.Branch)
+	}
 	if err := s.c.Invalidate(r.Context(), body.Key); err != nil {
 		writeError(w, err)
 		return
@@ -316,9 +317,13 @@ func (s *server) refChecks(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	ref := forge.NormalizeRef(q.Get("ref"))
+	ref := q.Get("ref")
 	if ref == "" {
 		writeError(w, badf("ref is required"))
+		return
+	}
+	if forge.NormalizeRef(ref) == "" {
+		writeError(w, badf("invalid ref %q", ref))
 		return
 	}
 	opts, err := readOpts(q)

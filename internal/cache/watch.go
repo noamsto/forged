@@ -62,8 +62,8 @@ func (f Filter) actionKeys() []forge.Key {
 		if f.wantsPrefix("ref_checks.") {
 			keys = append(keys, forge.RefChecksKey(f.Repo, f.Ref))
 		}
-		if f.wantsPrefix("run.") && forge.IsBranchName(f.Ref) {
-			keys = append(keys, forge.RunsKey(f.Repo, f.Ref))
+		if branch := forge.NormalizeRef(f.Ref); f.wantsPrefix("run.") && forge.IsBranchName(branch) {
+			keys = append(keys, forge.RunsKey(f.Repo, branch))
 		}
 		return keys
 	}
@@ -80,8 +80,9 @@ func (f Filter) matchesEvent(ev forge.ChangeEvent) bool {
 		ok = ev.RunID == f.RunID && ev.Type == forge.EventRunCompleted
 	case f.Ref != "":
 		t := string(ev.Type)
-		ok = ev.Ref == f.Ref && ev.Number == 0 &&
-			(strings.HasPrefix(t, "ref_checks.") || strings.HasPrefix(t, "run."))
+		ok = ev.Number == 0 &&
+			((strings.HasPrefix(t, "ref_checks.") && ev.Ref == f.Ref) ||
+				(strings.HasPrefix(t, "run.") && ev.Ref == forge.NormalizeRef(f.Ref)))
 	default:
 		ok = ev.Number > 0 && (f.Number == 0 || f.Number == ev.Number)
 	}

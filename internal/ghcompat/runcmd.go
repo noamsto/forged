@@ -36,6 +36,9 @@ func JobCmd(args []string, stdout, stderr io.Writer, env func(string) string) in
 // ChecksCmd serves `forged checks <ref>`. gh has no equivalent, so errors are final.
 func ChecksCmd(args []string, stdout, stderr io.Writer, env func(string) string) int {
 	req, err := ParseChecks(args)
+	if err == nil && forge.NormalizeRef(req.Ref) == "" {
+		err = fmt.Errorf("invalid ref %q", req.Ref)
+	}
 	return serveNoFallback(req, err, stdout, stderr, env)
 }
 
@@ -93,7 +96,7 @@ func serveRun(req RunRequest, stdout io.Writer, env func(string) string) error {
 		}
 		out = ShapeJob(job, req.Fields)
 	default:
-		rc, _, err := c.RefChecks(ctx, repo, forge.NormalizeRef(req.Ref), opts)
+		rc, _, err := c.RefChecks(ctx, repo, req.Ref, opts)
 		if err != nil {
 			return err
 		}
