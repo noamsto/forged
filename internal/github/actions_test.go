@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -305,5 +306,89 @@ func TestRESTBudgetSeparate(t *testing.T) {
 	gql, ok := p.Budget()
 	if !ok || gql.Resource != "graphql" || gql.Remaining != 3172 || !gql.Reset.Equal(time.Unix(graphqlReset, 0)) {
 		t.Errorf("Budget = %+v, %v", gql, ok)
+	}
+}
+
+func serveBody(body string) func(http.ResponseWriter, gqlRequest, int) {
+	return func(w http.ResponseWriter, _ gqlRequest, _ int) { _, _ = w.Write([]byte(body)) }
+}
+
+func TestRefChecksBranch(t *testing.T) {
+	body := string(fixture(t, "refchecks_branch.json"))
+	p, fake := newProvider(t, serveBody(body))
+
+	got, err := p.RefChecks(context.Background(), alpha, "feat/x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Repo != alpha || got.Ref != "feat/x" || got.SHA != "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb0001" {
+		t.Errorf("got = %+v", got)
+	}
+	if got.Checks.Rollup != forge.RollupPending || !got.Checks.Truncated || len(got.Checks.Runs) != 3 {
+		t.Fatalf("checks = %+v", got.Checks)
+	}
+	if r := got.Checks.Runs[0]; r.Kind != "check" || r.Name != "build" || r.Workflow != "CI" || r.Conclusion != "success" ||
+		r.ID != 7001 || r.RunID != 100 || r.JobID != 1 {
+		t.Errorf("run 0 = %+v", r)
+	}
+	if r := got.Checks.Runs[1]; r.Status != "in_progress" || !r.CompletedAt.IsZero() || r.JobID != 2 {
+		t.Errorf("run 1 = %+v", r)
+	}
+	if r := got.Checks.Runs[2]; r.Kind != "status" || r.Name != "ci/lint" || r.Conclusion != "success" {
+		t.Errorf("run 2 = %+v", r)
+	}
+
+	posts := fake.posts()
+	if len(posts) != 1 {
+		t.Fatalf("posts = %d, want 1", len(posts))
+	}
+	if !posts[0].hasVar("acme") || !posts[0].hasVar("alpha") || !posts[0].hasVar("feat/x") {
+		t.Errorf("variables = %v", posts[0].Variables)
+	}
+	if strings.Contains(posts[0].Query, "feat/x") || strings.Contains(posts[0].Query, "acme") {
+		t.Errorf("query splices values:\n%s", posts[0].Query)
+	}
+}
+
+func TestRefChecksAnnotatedTag(t *testing.T) {
+	p, _ := newProvider(t, serveBody(string(fixture(t, "refchecks_tag.json"))))
+
+	got, err := p.RefChecks(context.Background(), alpha, "v1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.SHA != "cccccccccccccccccccccccccccccccccccc0002" || got.Checks.Rollup != forge.RollupPass ||
+		len(got.Checks.Runs) != 1 || got.Checks.Runs[0].Workflow != "Release" || got.Checks.Truncated {
+		t.Errorf("got = %+v", got)
+	}
+}
+
+func TestRefChecksNoRollup(t *testing.T) {
+	p, _ := newProvider(t, serveBody(`{"data":{"repository":{"object":{"__typename":"Commit","oid":"abc","statusCheckRollup":null}}}}`))
+
+	got, err := p.RefChecks(context.Background(), alpha, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.SHA != "abc" || got.Checks.Rollup != forge.RollupNone || len(got.Checks.Runs) != 0 || got.Checks.Truncated {
+		t.Errorf("got = %+v", got)
+	}
+}
+
+func TestRefChecksNotFound(t *testing.T) {
+	tests := map[string]string{
+		"null object":     `{"data":{"repository":{"object":null}}}`,
+		"null repository": `{"data":{"repository":null},"errors":[{"type":"NOT_FOUND","message":"Could not resolve to a Repository"}]}`,
+		"tree":            `{"data":{"repository":{"object":{"__typename":"Tree"}}}}`,
+		"blob":            `{"data":{"repository":{"object":{"__typename":"Blob"}}}}`,
+		"tag to tree":     `{"data":{"repository":{"object":{"__typename":"Tag","target":{"__typename":"Tree"}}}}}`,
+	}
+	for name, body := range tests {
+		t.Run(name, func(t *testing.T) {
+			p, _ := newProvider(t, serveBody(body))
+			if _, err := p.RefChecks(context.Background(), alpha, "x"); !errors.Is(err, forge.ErrNotFound) {
+				t.Errorf("err = %v, want ErrNotFound", err)
+			}
+		})
 	}
 }

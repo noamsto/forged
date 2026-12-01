@@ -15,10 +15,12 @@ const lightFields = `id number url title author{__typename login ...on User{id n
 	`closingIssuesReferences(first:50){pageInfo{hasNextPage} nodes{id number url title state repository{id name owner{id login}}}} ` +
 	`autoMergeRequest{authorEmail commitBody commitHeadline mergeMethod enabledAt enabledBy{login ...on User{id name}}}`
 
-const changeFields = lightFields + ` ` +
-	`commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){pageInfo{hasNextPage} nodes{__typename ` +
+const rollupSelection = `state contexts(first:100){pageInfo{hasNextPage} nodes{__typename ` +
 	`...on CheckRun{databaseId name status conclusion startedAt completedAt detailsUrl checkSuite{workflowRun{databaseId url workflow{name}}}} ` +
-	`...on StatusContext{context state targetUrl createdAt}}}}}}}`
+	`...on StatusContext{context state targetUrl createdAt}}}`
+
+const changeFields = lightFields + ` ` +
+	`commits(last:1){nodes{commit{statusCheckRollup{` + rollupSelection + `}}}}`
 
 type wireActor struct {
 	Typename string `json:"__typename"`
@@ -53,6 +55,26 @@ type wireContext struct {
 
 type pageInfo struct {
 	HasNextPage bool `json:"hasNextPage"`
+}
+
+type wireRollup struct {
+	State    string `json:"state"`
+	Contexts struct {
+		PageInfo pageInfo      `json:"pageInfo"`
+		Nodes    []wireContext `json:"nodes"`
+	} `json:"contexts"`
+}
+
+// mapChecks maps a commit's rollup; a nil rollup means the commit has no checks.
+func mapChecks(r *wireRollup) forge.Checks {
+	if r == nil {
+		return forge.Checks{Rollup: forge.RollupNone}
+	}
+	c := forge.Checks{Rollup: mapRollup(r.State), Truncated: r.Contexts.PageInfo.HasNextPage}
+	for _, n := range r.Contexts.Nodes {
+		c.Runs = append(c.Runs, mapRun(n))
+	}
+	return c
 }
 
 type wirePR struct {
@@ -142,13 +164,7 @@ type wirePR struct {
 	Commits struct {
 		Nodes []struct {
 			Commit struct {
-				StatusCheckRollup *struct {
-					State    string `json:"state"`
-					Contexts struct {
-						PageInfo pageInfo      `json:"pageInfo"`
-						Nodes    []wireContext `json:"nodes"`
-					} `json:"contexts"`
-				} `json:"statusCheckRollup"`
+				StatusCheckRollup *wireRollup `json:"statusCheckRollup"`
 			} `json:"commit"`
 		} `json:"nodes"`
 	} `json:"commits"`
@@ -243,13 +259,7 @@ func mapChange(repo forge.RepoRef, w wirePR) forge.Change {
 		}
 	}
 	if len(w.Commits.Nodes) > 0 {
-		if r := w.Commits.Nodes[0].Commit.StatusCheckRollup; r != nil {
-			c.Checks.Rollup = mapRollup(r.State)
-			c.Checks.Truncated = r.Contexts.PageInfo.HasNextPage
-			for _, n := range r.Contexts.Nodes {
-				c.Checks.Runs = append(c.Checks.Runs, mapRun(n))
-			}
-		}
+		c.Checks = mapChecks(w.Commits.Nodes[0].Commit.StatusCheckRollup)
 	}
 	return c
 }

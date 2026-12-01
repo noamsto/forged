@@ -1,0 +1,26 @@
+{"data":{"repository":{"object":{
+  "__typename": "Tag",
+  "target": {
+    "__typename": "Commit",
+    "oid": "cccccccccccccccccccccccccccccccccccc0002",
+    "statusCheckRollup": {
+      "state": "SUCCESS",
+      "contexts": {
+        "pageInfo": {"hasNextPage": false},
+        "nodes": [
+          {
+            "__typename": "CheckRun",
+            "databaseId": 7101,
+            "name": "release",
+            "status": "COMPLETED",
+            "conclusion": "SUCCESS",
+            "startedAt": "2024-05-02T10:00:00Z",
+            "completedAt": "2024-05-02T10:05:00Z",
+            "detailsUrl": "https://github.com/acme/alpha/actions/runs/200/job/5",
+            "checkSuite": {"workflowRun": {"databaseId": 200, "url": "https://github.com/acme/alpha/actions/runs/200", "workflow": {"name": "Release"}}}
+          }
+        ]
+      }
+    }
+  }
+}}}}

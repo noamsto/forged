@@ -109,3 +109,9 @@ func TestListPagesCostOnePoint(t *testing.T) {
 		}
 	}
 }
+
+func TestRefChecksCostsOnePoint(t *testing.T) {
+	if got := graphQLCost(t, refChecksQuery); got != 1 {
+		t.Errorf("refChecksQuery cost = %d, want 1", got)
+	}
+}

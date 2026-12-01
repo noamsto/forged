@@ -1,0 +1,41 @@
+{"data":{"repository":{"object":{
+  "__typename": "Commit",
+  "oid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb0001",
+  "statusCheckRollup": {
+    "state": "PENDING",
+    "contexts": {
+      "pageInfo": {"hasNextPage": true},
+      "nodes": [
+        {
+          "__typename": "CheckRun",
+          "databaseId": 7001,
+          "name": "build",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "startedAt": "2024-05-01T10:00:00Z",
+          "completedAt": "2024-05-01T10:05:00Z",
+          "detailsUrl": "https://github.com/acme/alpha/actions/runs/100/job/1",
+          "checkSuite": {"workflowRun": {"databaseId": 100, "url": "https://github.com/acme/alpha/actions/runs/100", "workflow": {"name": "CI"}}}
+        },
+        {
+          "__typename": "CheckRun",
+          "databaseId": 7002,
+          "name": "integration",
+          "status": "IN_PROGRESS",
+          "conclusion": null,
+          "startedAt": "2024-05-01T10:06:00Z",
+          "completedAt": null,
+          "detailsUrl": "https://github.com/acme/alpha/actions/runs/100/job/2",
+          "checkSuite": {"workflowRun": {"databaseId": 100, "url": "https://github.com/acme/alpha/actions/runs/100", "workflow": {"name": "CI"}}}
+        },
+        {
+          "__typename": "StatusContext",
+          "context": "ci/lint",
+          "state": "SUCCESS",
+          "targetUrl": "https://lint.example.com/runs/7",
+          "createdAt": "2024-05-01T10:02:00Z"
+        }
+      ]
+    }
+  }
+}}}}
