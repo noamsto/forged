@@ -162,7 +162,7 @@ func TestRunDaemonDownFallsBack(t *testing.T) {
 func TestRunUnsupportedFieldFallsBack(t *testing.T) {
 	e := newRunEnv(t)
 	e.serve(t)
-	args := []string{"pr", "view", "213", "-R", "noamsto/prdash", "--json", "commits"}
+	args := []string{"pr", "view", "213", "-R", "noamsto/prdash", "--json", "files"}
 	code, stdout, _ := e.run(t, args...)
 	e.wantFallback(t, code, stdout, args)
 }
