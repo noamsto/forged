@@ -13,6 +13,10 @@ const (
 	EventDraftChanged          EventType = "draft.changed"
 	EventHeadChanged           EventType = "head.changed"
 	EventMergeableChanged      EventType = "mergeable.changed"
+	EventRunCreated            EventType = "run.created"
+	EventRunCompleted          EventType = "run.completed"
+	EventRefChecksStarted      EventType = "ref_checks.started"
+	EventRefChecksCompleted    EventType = "ref_checks.completed"
 	// EventResync marks a stream gap; Diff never produces it.
 	EventResync EventType = "resync"
 )
@@ -27,6 +31,35 @@ type ChangeEvent struct {
 	New    string    `json:"new"`
 	At     time.Time `json:"at"`
 	Review *Review   `json:"review,omitempty"`
+	Ref    string    `json:"ref,omitempty"`
+	SHA    string    `json:"sha,omitempty"`
+	RunID  int64     `json:"runId,omitempty"`
+}
+
+// checkTransitions is the rule shared by DiffChecks and DiffRefChecks.
+func checkTransitions(oldRollup Rollup, oldSHA string, curRollup Rollup, curSHA string) (started, completed bool) {
+	started = oldRollup != RollupPending && curRollup == RollupPending
+	completed = (curRollup == RollupPass || curRollup == RollupFail) &&
+		(oldRollup != curRollup || oldSHA != curSHA)
+	return started, completed
+}
+
+// DiffRefChecks returns the ref_checks.* events that turn the old rollup and SHA into cur.
+func DiffRefChecks(oldRollup Rollup, oldSHA string, cur RefChecks) []ChangeEvent {
+	var evs []ChangeEvent
+	url := "https://" + cur.Repo.Host + "/" + cur.Repo.Owner + "/" + cur.Repo.Name + "/commit/" + cur.SHA
+	emit := func(t EventType, o, n string) {
+		evs = append(evs, ChangeEvent{Type: t, Repo: cur.Repo, Ref: cur.Ref, SHA: cur.SHA, URL: url, Old: o, New: n})
+	}
+
+	started, completed := checkTransitions(oldRollup, oldSHA, cur.Checks.Rollup, cur.SHA)
+	if started {
+		emit(EventRefChecksStarted, string(oldRollup), string(RollupPending))
+	}
+	if completed {
+		emit(EventRefChecksCompleted, string(oldRollup), string(cur.Checks.Rollup))
+	}
+	return evs
 }
 
 // DiffChecks returns the checks.* events that turn the old rollup and head SHA into cur.
@@ -37,11 +70,11 @@ func DiffChecks(oldRollup Rollup, oldHeadSHA string, cur Change) []ChangeEvent {
 	}
 
 	curRollup := cur.Checks.Rollup
-	if oldRollup != RollupPending && curRollup == RollupPending {
+	started, completed := checkTransitions(oldRollup, oldHeadSHA, curRollup, cur.Head.SHA)
+	if started {
 		emit(EventChecksStarted, string(oldRollup), string(RollupPending))
 	}
-	if (curRollup == RollupPass || curRollup == RollupFail) &&
-		(oldRollup != curRollup || oldHeadSHA != cur.Head.SHA) {
+	if completed {
 		emit(EventChecksCompleted, string(oldRollup), string(curRollup))
 	}
 	return evs
