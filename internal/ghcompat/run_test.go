@@ -222,6 +222,88 @@ func TestRunServesViewWithJQ(t *testing.T) {
 	}
 }
 
+// branchPR is refUser as a change whose head is head, for the branch-name
+// target tests.
+func branchPR(number int, state forge.State, head string) forge.Change {
+	c := refUser()
+	c.Number, c.State, c.Head.Ref = number, state, head
+	return c
+}
+
+func TestRunServesViewByBranchName(t *testing.T) {
+	e := newRunEnv(t)
+	c := branchPR(213, forge.StateOpen, "feat/x")
+	e.serve(t).SetChanges(c.Repo, []forge.Change{c})
+
+	code, stdout, stderr := e.run(t, "pr", "view", "feat/x", "-R", "noamsto/prdash", "--json", "number,headRefName")
+	if code != 0 {
+		t.Fatalf("exit = %d, stderr: %s", code, stderr)
+	}
+	if want := `{"headRefName":"feat/x","number":213}` + "\n"; stdout != want {
+		t.Errorf("stdout = %s, want %s", stdout, want)
+	}
+	if _, called := e.stubArgv(t); called {
+		t.Error("stub gh was called")
+	}
+}
+
+// TestRunViewBranchWithoutChangeExitsLikeGh pins gh's own wording and exit
+// code: gh answers an unmatched branch target itself, so forged never falls
+// back to it — not even with FORGED_NO_FALLBACK, which would only swap the
+// message for forged's own.
+func TestRunViewBranchWithoutChangeExitsLikeGh(t *testing.T) {
+	for _, noFallback := range []bool{false, true} {
+		name, extra := "fallback allowed", []string(nil)
+		if noFallback {
+			name, extra = "FORGED_NO_FALLBACK", []string{"FORGED_NO_FALLBACK=1"}
+		}
+		t.Run(name, func(t *testing.T) {
+			e := newRunEnv(t)
+			e.extra = extra
+			c := branchPR(213, forge.StateOpen, "feat/x")
+			e.serve(t).SetChanges(c.Repo, []forge.Change{c})
+
+			code, stdout, stderr := e.run(t, "pr", "view", "nope", "-R", "noamsto/prdash", "--json", "number")
+			if code != 1 {
+				t.Errorf("exit = %d, want 1", code)
+			}
+			if stdout != "" {
+				t.Errorf("stdout = %q, want empty", stdout)
+			}
+			if want := "no pull requests found for branch \"nope\"\n"; stderr != want {
+				t.Errorf("stderr = %q, want %q", stderr, want)
+			}
+			if _, called := e.stubArgv(t); called {
+				t.Error("stub gh was called")
+			}
+		})
+	}
+}
+
+// TestRunViewBranchNameServesMostRecentOpen: gh takes the newest PR on the
+// branch, and the higher-numbered closed one must not win the lookup.
+func TestRunViewBranchNameServesMostRecentOpen(t *testing.T) {
+	e := newRunEnv(t)
+	c := branchPR(100, forge.StateOpen, "feat/x")
+	fake := e.serve(t)
+	fake.SetChanges(c.Repo, []forge.Change{
+		c,
+		branchPR(101, forge.StateOpen, "feat/x"),
+		branchPR(102, forge.StateClosed, "feat/x"),
+	})
+
+	code, stdout, stderr := e.run(t, "pr", "view", "feat/x", "-R", "noamsto/prdash", "--json", "number,state")
+	if code != 0 {
+		t.Fatalf("exit = %d, stderr: %s", code, stderr)
+	}
+	if want := `{"number":101,"state":"OPEN"}` + "\n"; stdout != want {
+		t.Errorf("stdout = %s, want %s", stdout, want)
+	}
+	if _, called := e.stubArgv(t); called {
+		t.Error("stub gh was called")
+	}
+}
+
 func TestRunNoFallbackDaemonDownFails(t *testing.T) {
 	e := newRunEnv(t)
 	e.extra = []string{"FORGED_NO_FALLBACK=1"}
