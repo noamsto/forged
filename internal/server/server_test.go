@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -980,5 +982,153 @@ func TestInvalidateActionsKeys(t *testing.T) {
 		if err := h.cl.Invalidate(context.Background(), k); err != nil {
 			t.Errorf("Invalidate(%v): %v", k, err)
 		}
+	}
+}
+
+type rawWatch struct {
+	resp *http.Response
+	sc   *bufio.Scanner
+}
+
+func openWatch(t *testing.T, sock, query string) (int, *rawWatch) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(watchCtx(t))
+	t.Cleanup(cancel)
+	hc := &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", sock)
+		},
+	}}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://forged/v1/watch?repo=github.com/o/r&"+query, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = resp.Body.Close() })
+	return resp.StatusCode, &rawWatch{resp: resp, sc: bufio.NewScanner(resp.Body)}
+}
+
+func (w *rawWatch) next(t *testing.T) forge.ChangeEvent {
+	t.Helper()
+	got := make(chan forge.ChangeEvent, 1)
+	go func() {
+		var ev forge.ChangeEvent
+		if w.sc.Scan() {
+			_ = json.Unmarshal(w.sc.Bytes(), &ev)
+		}
+		got <- ev
+	}()
+	select {
+	case ev := <-got:
+		return ev
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for watch event")
+	}
+	return forge.ChangeEvent{}
+}
+
+func TestWatchTargetHeader(t *testing.T) {
+	h := setup(t)
+	for query, want := range map[string]string{
+		"number=1":                            "pr",
+		"":                                    "pr",
+		"ref=main":                            "ref",
+		"ref=refs/heads/main":                 "ref",
+		"run=5":                               "run",
+		"run=5&types=run.completed":           "run",
+		"ref=HEAD&types=ref_checks.completed": "ref",
+	} {
+		code, w := openWatch(t, h.sock, query)
+		if code != http.StatusOK {
+			t.Errorf("watch %q = %d, want 200", query, code)
+			continue
+		}
+		if got := w.resp.Header.Get("X-Forged-Target"); got != want {
+			t.Errorf("watch %q X-Forged-Target = %q, want %q", query, got, want)
+		}
+	}
+}
+
+func TestWatchTargetRejectsBadParams(t *testing.T) {
+	h := setup(t)
+	for query, msg := range map[string]string{
+		"ref=main&number=1":                        "",
+		"run=5&number=1":                           "",
+		"ref=main&run=5":                           "",
+		"run=0":                                    "",
+		"run=-3":                                   "",
+		"run=abc":                                  "",
+		"types=run.created&run=5":                  `event type "run.created" does not apply to this target`,
+		"types=ref_checks.completed&number=1":      `event type "ref_checks.completed" does not apply to this target`,
+		"types=ref_checks.completed":               `event type "ref_checks.completed" does not apply to this target`,
+		"types=state.changed&ref=main":             `event type "state.changed" does not apply to this target`,
+		"types=bogus&ref=main":                     `unknown event type "bogus"`,
+		"ref=HEAD&types=run.completed":             "run events need a branch ref",
+		"ref=HEAD&types=run.created,run.completed": "run events need a branch ref",
+		"ref=0123456789abcdef0123456789abcdef01234567&types=run.created": "run events need a branch ref",
+	} {
+		code, w := openWatch(t, h.sock, query)
+		if code != http.StatusBadRequest {
+			t.Errorf("watch %q = %d, want 400", query, code)
+			continue
+		}
+		body, err := io.ReadAll(w.resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var e struct{ Error string }
+		if err := json.Unmarshal(body, &e); err != nil {
+			t.Fatalf("decode %s: %v", body, err)
+		}
+		if !strings.Contains(e.Error, msg) {
+			t.Errorf("watch %q error = %q, want it to contain %q", query, e.Error, msg)
+		}
+	}
+}
+
+func TestWatchRefEndToEnd(t *testing.T) {
+	h := setup(t)
+	hot := cache.DefaultOptions().HotInterval
+	ctx := context.Background()
+	rc := func(r forge.Rollup) forge.RefChecks {
+		return forge.RefChecks{Repo: repo, Ref: "main", SHA: "abc", Checks: forge.Checks{Rollup: r}}
+	}
+	h.fake.SetRefChecks(repo, "main", rc(forge.RollupPending))
+
+	var prTypes []string
+	for _, ty := range []forge.EventType{
+		forge.EventChecksStarted, forge.EventChecksCompleted, forge.EventReviewSubmitted,
+		forge.EventReviewDecisionChanged, forge.EventStateChanged, forge.EventDraftChanged,
+		forge.EventHeadChanged, forge.EventMergeableChanged,
+	} {
+		prTypes = append(prTypes, string(ty))
+	}
+	_, prWatch := openWatch(t, h.sock, "types="+strings.Join(prTypes, ","))
+	_, w := openWatch(t, h.sock, "ref=main&types=ref_checks.completed")
+
+	h.clk.Advance(hot)
+	h.cache.Tick(ctx) // seeds the baseline
+	h.fake.SetRefChecks(repo, "main", rc(forge.RollupPass))
+	h.clk.Advance(hot)
+	h.cache.Tick(ctx)
+
+	ev := w.next(t)
+	if ev.Type != forge.EventRefChecksCompleted || ev.Repo != repo || ev.Ref != "main" || ev.Number != 0 || ev.Old != "pending" || ev.New != "pass" {
+		t.Fatalf("event = %+v", ev)
+	}
+
+	got := make(chan struct{})
+	go func() {
+		if prWatch.sc.Scan() {
+			close(got)
+		}
+	}()
+	select {
+	case <-got:
+		t.Fatalf("repo-wide PR watch received %s", prWatch.sc.Bytes())
+	case <-time.After(200 * time.Millisecond):
 	}
 }
