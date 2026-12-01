@@ -177,6 +177,10 @@ func TestActionsRateLimitPausesAndKeepsValue(t *testing.T) {
 
 	c.mu.Lock()
 	e := c.actions[forge.RefChecksKey(repoA, "main")]
+	if e == nil {
+		c.mu.Unlock()
+		t.Fatal("no entry for ref-checks main")
+	}
 	ok, sha, lastErr := e.ok, e.refChecks.SHA, e.lastErr
 	c.mu.Unlock()
 	if !ok || sha != "s1" || !errors.As(lastErr, &rl) {
