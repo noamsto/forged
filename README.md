@@ -125,7 +125,7 @@ JSON over the unix socket. `repo` is `host/owner/name`, for example
 | `POST /v1/invalidate` | JSON body `{"key": <forge.Key>}`; the key is validated (kind, repo, number range, branch, query, limit) | `{}` after the refetch |
 | `GET /v1/status` | none | `{"version", "stats"}` |
 | `GET /v1/watch` | `repo`; optional `number` (omit for the whole repo), `ref`, `run` (`number`, `ref` and `run` are mutually exclusive), `types` (comma-separated event types), `since` (sequence number) | Newline-delimited JSON stream of change events (no state snapshot); response header `X-Forged-Target: pr`, `ref` or `run` names the target the daemon applied |
-| `GET /v1/ref-checks` | `repo`, `ref` (branch, tag, full 40-character SHA or `HEAD`; kept exactly as given, so `refs/heads/main` and `main` are separate cache entries; a short SHA is taken as a branch name) | `{"ref", "sha", "checks": {...}, "fetchedAt"}`; `sha` is the resolved commit |
+| `GET /v1/ref-checks` | `repo`, `ref` (branch, tag, full 40-character SHA or `HEAD`; kept exactly as given, so `refs/heads/main` and `main` are separate cache entries) | `{"ref", "sha", "checks": {...}, "fetchedAt"}`; `sha` is the resolved commit |
 | `GET /v1/runs` | `repo`; optional `branch` (empty: the whole repo), `limit` (1..100, trims the answer) | `{"runs": [...], "truncated", "fetchedAt"}`, newest first; `truncated` means GitHub holds more than the 100 runs fetched, whatever `limit` is |
 | `GET /v1/run` | `repo`, `id` | `{"run": {...}, "fetchedAt"}` |
 | `GET /v1/job` | `repo`, `id` | `{"job": {...}, "fetchedAt"}` with runner and steps |
@@ -326,7 +326,7 @@ indented JSON on a TTY.
 | `run list` | gh drop-in. `-b/--branch`, `-L/--limit` (default 20, at most 100), `-w/--workflow`, `-s/--status`, `-e/--event`, `-u/--user` |
 | `run view <id>` | gh drop-in. Takes only `-R`, `--json`, `-q`, `--max-age` |
 | `job view <id>` | forged only, no `gh` fallback |
-| `checks <ref>` | forged only, no `gh` fallback. `<ref>` is a branch, tag, full 40-character SHA or `HEAD`; a short SHA is taken as a branch name |
+| `checks <ref>` | forged only, no `gh` fallback. `<ref>` is a branch, tag, full 40-character SHA or `HEAD` |
 
 `run` fields (gh's names and shape): `attempt`, `conclusion`, `createdAt`,
 `databaseId`, `displayTitle`, `event`, `headBranch`, `headSha`, `name`, `number`,
@@ -425,16 +425,22 @@ forged checks main -R owner/name --json sha,rollup --max-age 0
 ```
 
 Stop if `rollup` is `pass` or `fail` and `sha` is the expected commit (`none`
-right after a merge means checks have not registered yet). Otherwise block on
-`ref_checks.completed`, then read again with `--max-age 0`. Use
+right after a merge means checks have not registered yet; if `rollup` is still
+`none` for the expected `sha` after a few minutes, the commit has no checks, so
+stop and report that). Otherwise block on `ref_checks.completed`, then read
+again with `--max-age 0`. Use
 `refs/heads/main` instead of `main` when a same-named tag could exist.
 
 Targets and caveats for `--ref` and `--run`:
 
 - `--ref` polls the ref's checks (when `ref_checks.*` is wanted) and, for a
   branch or tag name, the runs of that branch (when `run.*` is wanted); the first
-  poll only sets a baseline. A full 40-character SHA or `HEAD` is not a branch, so it yields only
-  `ref_checks.*`, and `--event` with only `run.*` types is rejected for it.
+  poll is a silent baseline, except that it announces completions of runs
+  another entry already held unfinished (a real completion that may predate the
+  subscription; match `run.completed` on `runId`). A full 40-character SHA or
+  `HEAD` is not a branch, so it yields only `ref_checks.*`, and `--event` with
+  only `run.*` types is rejected for it. A short SHA counts as a branch name for
+  runs, so its `run.*` events never fire; pass the full 40-character SHA.
 - `HEAD` is the default branch's tip on GitHub, not the local checkout. `HEAD`
   and `main` are separate cache entries, polled separately.
 - The checks of a tag of a tag answer not found.
@@ -447,12 +453,12 @@ Targets and caveats for `--ref` and `--run`:
   then dispatch. A list without `-b` seeds another entry.
 - `--run ID` streams `run.completed` events for that run and never exits on
   its own; a rerun attempt yields another. A run completion is announced once
-  per (run, attempt) cache-wide, and an entry's first store is a silent baseline
-  unless another entry already held the run unfinished, so a watcher whose
-  entry first stores an already completed run hears nothing. Read first:
-  `forged run view ID --json status,conclusion`; if not completed, start the
-  watch in the background, stop after the first `run.completed`, then read
-  again.
+  per (run, attempt) cache-wide, and events emitted before subscribing are not
+  delivered, so a read before the watch can leave it waiting forever. Watch
+  first: start `forged watch -R owner/name --run ID` in the background, then
+  `forged run view ID --json status,conclusion --max-age 0`; if completed, stop
+  (the watch may stay silent for a run already done); otherwise stop after the
+  first `run.completed`, then read again with `--max-age 0`.
 - Entries are polled only while watched, and an entry unwatched for 1h loses
   its baseline, so re-read after every (re)connect, as for PRs.
 - Against a daemon that predates these targets, `forged watch` prints

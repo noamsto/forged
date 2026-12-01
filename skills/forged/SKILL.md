@@ -191,7 +191,7 @@ need `--json`.
   `runnerGroupName`, `runnerId`, `runId`, `runAttempt`, `headSha`, `labels`. An
   empty `runnerName` means no runner picked the job up. Jobs are never polled.
 - `forged checks <ref>`: forged only; a branch, tag, full 40-character SHA or
-  `HEAD` (a short SHA is taken as a branch name). Fields:
+  `HEAD`. Fields:
   `ref`, `sha`, `rollup` (`pass|fail|pending|none`), `truncated`,
   `statusCheckRollup`, `checkRuns` (the last two error when truncated).
 
@@ -224,8 +224,12 @@ Caveats:
   rollups, `ref` as watched and `sha`, the resolved commit. Actions events have
   `number` 0, and carry `runId` for runs.
 - `forged watch --ref` with a full 40-character SHA or `HEAD` yields only
-  `ref_checks.*`; passing
-  only `run.*` events there is rejected.
+  `ref_checks.*`; passing only `run.*` events there is rejected. A short SHA
+  counts as a branch name for runs, so its `run.*` events never fire; pass the
+  full 40-character SHA.
+- The first poll of a `--ref` watch is a silent baseline, except that it
+  announces completions of runs another entry already held unfinished; match
+  `run.completed` on `runId`.
 - `forged watch` events and `forged hooks` for a repo-wide watch never include
   actions events.
 - Against an older daemon, `forged watch --ref|--run` and `forged invalidate
@@ -239,7 +243,8 @@ Same order as for PRs: watch first, then read, then block.
 1. Start the watch in the background.
 2. Read with `--max-age 0`. Stop only if `rollup` is `pass` or `fail` and `sha`
    is the commit you expect (`none` right after a merge means checks have not
-   registered yet).
+   registered yet). If `rollup` is still `none` for the expected `sha` after a
+   few minutes, the commit has no checks: stop and report that.
 3. Otherwise block on `ref_checks.completed`.
 4. Read again with `--max-age 0` and act on that read.
 
@@ -269,12 +274,12 @@ event,workflowName` and keep the `workflow_dispatch` run of your workflow (a
 fork `pull_request` run on a same-named branch also appears). Then block on its
 `run.completed` and read `forged run view <runId> … --max-age 0`.
 
-To wait on a known run, read it first: `forged run view 1234567890 -R
-noamsto/forged --json status,conclusion`. If it is not completed, start
-`forged watch -R noamsto/forged --run 1234567890` in the background, stop after
-the first `run.completed` (the watch never exits on its own, and a rerun
-attempt yields another), then read again. A watcher whose entry first stores an
-already completed run hears nothing for it.
+To wait on a known run, watch first: start
+`forged watch -R noamsto/forged --run 1234567890` in the background, then read
+`forged run view 1234567890 -R noamsto/forged --json status,conclusion --max-age 0`.
+If completed, stop (the watch may stay silent for a run already done).
+Otherwise stop after the first `run.completed` (the watch never exits on its
+own, and a rerun attempt yields another), then read again with `--max-age 0`.
 
 Invalidate after pushing or dispatching if you must see it now:
 
