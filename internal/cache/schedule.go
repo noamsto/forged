@@ -117,13 +117,18 @@ func (c *Cache) Tick(ctx context.Context) {
 	c.mu.Lock()
 	now := c.o.Clock.Now()
 	c.evict(now)
+	c.evictActions(now)
 	plans := c.plan(now)
+	acts := c.planActions(now)
 	c.mu.Unlock()
 
 	for _, name := range slices.Sorted(maps.Keys(plans)) {
 		if tp := plans[name]; tp != nil {
 			c.runPlan(ctx, name, tp)
 		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(acts)) {
+		c.pollActions(ctx, name, acts[name])
 	}
 }
 

@@ -15,6 +15,9 @@ import (
 // whose head is that branch. A list also stales those changes' checks, as its
 // light refetch carries them.
 func (c *Cache) Invalidate(ctx context.Context, k forge.Key) error {
+	if k.IsActions() {
+		return c.invalidateAction(ctx, k)
+	}
 	name, err := c.provider(k)
 	if err != nil {
 		return err

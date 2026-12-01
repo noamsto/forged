@@ -1,9 +1,11 @@
 package cache
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/noamsto/forged/forge"
@@ -216,4 +218,110 @@ func (c *Cache) storeAction(start, now time.Time, k forge.Key, v actionEntry, fo
 	e.ok, e.fetchedAt, e.wroteStart = found, now, start
 	e.lastErr, e.backoff = nil, 0
 	c.emit(now, evs)
+}
+
+// actionInterval is k's poll interval while watched: hot until a run is known
+// completed or absent. Requires c.mu.
+func (c *Cache) actionInterval(k forge.Key, e *actionEntry) time.Duration {
+	if k.Kind == forge.KindRun && (e.negative() || e.ok && e.run.IsCompleted()) {
+		return c.o.WarmInterval
+	}
+	return c.o.HotInterval
+}
+
+// planActions returns the due watched actions keys per unpaused provider; jobs
+// are never polled. Requires c.mu.
+func (c *Cache) planActions(now time.Time) map[string][]forge.Key {
+	plans := map[string][]forge.Key{}
+	for k, e := range c.actions {
+		if k.Kind == forge.KindJob || !c.watched(k) {
+			continue
+		}
+		name, _ := c.provider(k) // every cached key passed provider() on its first read
+		if c.pause(name) != nil || !e.due(now, e.fetchedAt, c.actionInterval(k, e)) {
+			continue
+		}
+		plans[name] = append(plans[name], k)
+	}
+	for _, keys := range plans {
+		slices.SortFunc(keys, func(a, b forge.Key) int { return cmp.Compare(a.String(), b.String()) })
+	}
+	return plans
+}
+
+// pollActions refetches keys, joining a reader's in-flight fetch of each; a
+// failed key backs off from its poll interval.
+func (c *Cache) pollActions(ctx context.Context, name string, keys []forge.Key) {
+	ap, _ := c.knownProvider(name).(forge.ActionsProvider) // planActions only holds keys of actions providers
+	for _, k := range keys {
+		if c.isPaused(name) {
+			return
+		}
+		err := c.flight(ctx, k.String(), c.o.FetchTimeout, func(fctx context.Context) error {
+			return c.fetchAction(fctx, name, ap, k)
+		})
+		if err == nil {
+			continue
+		}
+		c.mu.Lock()
+		if e := c.actions[k]; e != nil {
+			e.fail(c.o.Clock.Now(), c.actionInterval(k, e), c.o.MaxBackoff)
+		}
+		c.mu.Unlock()
+	}
+}
+
+// evictActions drops actions entries unread for EvictAfter and not watched,
+// then prunes each repo's run base to the runs a surviving entry holds.
+// Requires c.mu.
+func (c *Cache) evictActions(now time.Time) {
+	for k, e := range c.actions {
+		if c.unread(now, e.lastRead, time.Time{}) && !c.watched(k) {
+			delete(c.actions, k)
+		}
+	}
+	held := map[forge.RepoRef]map[int64]bool{}
+	hold := func(repo forge.RepoRef, id int64) {
+		if held[repo] == nil {
+			held[repo] = map[int64]bool{}
+		}
+		held[repo][id] = true
+	}
+	for k, e := range c.actions {
+		if k.Kind == forge.KindRun {
+			hold(k.Repo, k.ID)
+		}
+		for _, r := range e.runs.Runs {
+			hold(k.Repo, r.ID)
+		}
+	}
+	for repo, base := range c.runBase {
+		for id := range base {
+			if !held[repo][id] {
+				delete(base, id)
+			}
+		}
+		if len(base) == 0 {
+			delete(c.runBase, repo)
+		}
+	}
+}
+
+// invalidateAction refetches actions key k now, even when fresh.
+func (c *Cache) invalidateAction(ctx context.Context, k forge.Key) error {
+	name, ap, err := c.actionsProvider(k)
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	if rl := c.pause(name); rl != nil {
+		c.mu.Unlock()
+		return rl
+	}
+	c.actionEntry(k).lastRead = c.o.Clock.Now()
+	c.mu.Unlock()
+
+	return c.flight(ctx, "invalidate:"+k.String(), c.o.FetchTimeout, func(fctx context.Context) error {
+		return c.fetchAction(fctx, name, ap, k)
+	})
 }

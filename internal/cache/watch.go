@@ -151,7 +151,9 @@ func (c *Cache) Subscribe(f Filter) (<-chan forge.ChangeEvent, func(), error) {
 		defer c.mu.Unlock()
 		now := c.o.Clock.Now()
 		for _, k := range leased {
-			c.actionEntry(k).lastRead = now
+			if e := c.actions[k]; e != nil {
+				e.lastRead = now
+			}
 		}
 		if _, ok := c.subs[s]; ok {
 			delete(c.subs, s)

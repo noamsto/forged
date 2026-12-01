@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/noamsto/forged/forge"
+	"github.com/noamsto/forged/internal/forgetest"
 )
 
 func refChecks(sha string, rollup forge.Rollup) forge.RefChecks {
@@ -212,6 +213,8 @@ func TestActionsConcurrentReadsShareOneCall(t *testing.T) {
 		})
 	}
 	waitEntered(t, fake, "Runs")
+	// Let the other readers reach the in-flight fetch before releasing it.
+	time.Sleep(50 * time.Millisecond)
 	fake.Release()
 	wg.Wait()
 	wantCalls(t, fake, "Runs", 1)
@@ -299,4 +302,253 @@ func TestActionsRunsStoreEmitsThroughSharedBase(t *testing.T) {
 	fake.SetRuns(repoA, []forge.Run{testRun(1, "completed", "success", 1, runsT0)})
 	mustReadRuns(t, c, "main", maxAge(0))
 	wantTypes(t, loggedEvents(c), forge.EventRunCreated, forge.EventRunCompleted)
+}
+
+func refWatchTypes() []forge.EventType {
+	return []forge.EventType{forge.EventRefChecksStarted, forge.EventRefChecksCompleted}
+}
+
+func TestTickRefWatcherGetsRefChecksStarted(t *testing.T) {
+	c, clk, fake := newTestCache(t)
+	ctx := context.Background()
+	fake.SetRefChecks(repoA, "main", refChecks("s1", forge.RollupNone))
+	ch, _ := mustSubscribe(t, c, Filter{Repo: repoA, Ref: "main", Types: refWatchTypes()})
+
+	c.Tick(ctx)
+	wantNoEvent(t, ch)
+
+	fake.SetRefChecks(repoA, "main", refChecks("s1", forge.RollupPending))
+	clk.Advance(c.o.HotInterval)
+	c.Tick(ctx)
+	ev := recvEvent(t, ch)
+	if ev.Type != forge.EventRefChecksStarted || ev.Ref != "main" || ev.SHA != "s1" {
+		t.Fatalf("event = %+v, want ref_checks.started for main@s1", ev)
+	}
+	wantNoEvent(t, ch)
+}
+
+func TestTickRefWatcherGetsRefChecksCompleted(t *testing.T) {
+	c, clk, fake := newTestCache(t)
+	ctx := context.Background()
+	fake.SetRefChecks(repoA, "main", refChecks("s1", forge.RollupPending))
+	ch, _ := mustSubscribe(t, c, Filter{Repo: repoA, Ref: "main", Types: refWatchTypes()})
+
+	c.Tick(ctx)
+	wantNoEvent(t, ch)
+
+	fake.SetRefChecks(repoA, "main", refChecks("s1", forge.RollupPass))
+	clk.Advance(c.o.HotInterval)
+	c.Tick(ctx)
+	ev := recvEvent(t, ch)
+	if ev.Type != forge.EventRefChecksCompleted || ev.Old != string(forge.RollupPending) || ev.New != string(forge.RollupPass) {
+		t.Fatalf("event = %+v, want ref_checks.completed pending→pass", ev)
+	}
+	wantNoEvent(t, ch)
+}
+
+func TestTickNeverPollsUnwatchedActions(t *testing.T) {
+	c, clk, fake := newTestCache(t)
+	fake.SetRefChecks(repoA, "main", refChecks("s1", forge.RollupPending))
+	fake.SetJob(repoA, forge.Job{ID: 3, Status: "in_progress"})
+	mustReadRefChecks(t, c, "main", ReadOpts{})
+	if _, _, err := c.ReadJob(context.Background(), repoA, 3, ReadOpts{}); err != nil {
+		t.Fatal(err)
+	}
+
+	for range 4 {
+		clk.Advance(c.o.HotInterval)
+		c.Tick(context.Background())
+	}
+	wantCalls(t, fake, "RefChecks", 1)
+	wantCalls(t, fake, "Job", 1)
+}
+
+func TestTickPollsCompletedRunAtWarmInterval(t *testing.T) {
+	c, clk, fake := newTestCache(t)
+	ctx := context.Background()
+	fake.SetRun(repoA, testRun(5, "completed", "success", 1, runsT0))
+	mustSubscribe(t, c, Filter{Repo: repoA, RunID: 5})
+
+	c.Tick(ctx)
+	wantCalls(t, fake, "Run", 1)
+	clk.Advance(c.o.HotInterval)
+	c.Tick(ctx)
+	wantCalls(t, fake, "Run", 1)
+	clk.Advance(c.o.WarmInterval - c.o.HotInterval)
+	c.Tick(ctx)
+	wantCalls(t, fake, "Run", 2)
+}
+
+func TestTickPollsInProgressRunAtHotInterval(t *testing.T) {
+	c, clk, fake := newTestCache(t)
+	ctx := context.Background()
+	fake.SetRun(repoA, testRun(5, "in_progress", "", 1, runsT0))
+	mustSubscribe(t, c, Filter{Repo: repoA, RunID: 5})
+
+	c.Tick(ctx)
+	clk.Advance(c.o.HotInterval)
+	c.Tick(ctx)
+	wantCalls(t, fake, "Run", 2)
+}
+
+func TestTickSkipsPausedProviderActions(t *testing.T) {
+	c, clk, fake := newTestCache(t)
+	ctx := context.Background()
+	fake.SetError("Runs", &forge.RateLimitError{RetryAfter: clk.Now().Add(time.Minute)})
+	if _, _, err := c.ReadRuns(ctx, repoA, "", ReadOpts{}); err == nil {
+		t.Fatal("ReadRuns: want rate limit error")
+	}
+	fake.SetRefChecks(repoA, "main", refChecks("s1", forge.RollupPending))
+	mustSubscribe(t, c, Filter{Repo: repoA, Ref: "main", Types: refWatchTypes()})
+
+	c.Tick(ctx)
+	wantCalls(t, fake, "RefChecks", 0)
+	clk.Advance(time.Minute)
+	c.Tick(ctx)
+	wantCalls(t, fake, "RefChecks", 1)
+}
+
+func TestTickFailedActionPollBacksOff(t *testing.T) {
+	c, clk, fake := newTestCache(t)
+	ctx := context.Background()
+	fake.SetRefChecks(repoA, "main", refChecks("s1", forge.RollupPending))
+	fake.SetError("RefChecks", errors.New("boom"))
+	mustSubscribe(t, c, Filter{Repo: repoA, Ref: "main", Types: refWatchTypes()})
+
+	c.Tick(ctx)
+	wantCalls(t, fake, "RefChecks", 1)
+	fake.SetError("RefChecks", nil)
+	clk.Advance(c.o.HotInterval)
+	c.Tick(ctx)
+	wantCalls(t, fake, "RefChecks", 1)
+	clk.Advance(c.o.HotInterval)
+	c.Tick(ctx)
+	wantCalls(t, fake, "RefChecks", 2)
+}
+
+func TestTickEvictsUnreadActionsAndPrunesRunBase(t *testing.T) {
+	c, clk, fake := newTestCache(t)
+	ctx := context.Background()
+	fake.SetRuns(repoA, []forge.Run{testRun(5, "in_progress", "", 1, runsT0)})
+	mustReadRuns(t, c, "main", ReadOpts{})
+	if _, _, err := c.ReadRun(ctx, repoA, 5, ReadOpts{}); err != nil {
+		t.Fatal(err)
+	}
+
+	clk.Advance(c.o.EvictAfter)
+	c.Tick(ctx)
+	c.mu.Lock()
+	entries, bases := len(c.actions), len(c.runBase)
+	c.mu.Unlock()
+	if entries != 0 || bases != 0 {
+		t.Fatalf("actions=%d runBase repos=%d, want 0 0", entries, bases)
+	}
+
+	fake.SetRun(repoA, testRun(5, "completed", "success", 1, runsT0))
+	ch, _ := mustSubscribe(t, c, Filter{Repo: repoA, RunID: 5})
+	c.Tick(ctx)
+	wantCalls(t, fake, "Run", 2)
+	wantNoEvent(t, ch)
+}
+
+func TestTickEvictionKeepsRunBaseOfSurvivingEntries(t *testing.T) {
+	c, clk, fake := newTestCache(t)
+	ctx := context.Background()
+	fake.SetRuns(repoA, []forge.Run{testRun(5, "in_progress", "", 1, runsT0), testRun(6, "in_progress", "", 1, runsT0)})
+	mustReadRuns(t, c, "", ReadOpts{})
+	clk.Advance(c.o.EvictAfter / 2)
+	if _, _, err := c.ReadRun(ctx, repoA, 6, ReadOpts{}); err != nil {
+		t.Fatal(err)
+	}
+
+	clk.Advance(c.o.EvictAfter / 2)
+	c.Tick(ctx)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	base := c.runBase[repoA]
+	if len(c.actions) != 1 || len(base) != 1 || base[6].status != "in_progress" {
+		t.Fatalf("actions=%d runBase=%+v, want only run 6", len(c.actions), base)
+	}
+}
+
+func TestResubscribeWithinEvictAfterKeepsRefChecksBaseline(t *testing.T) {
+	c, clk, fake := newTestCache(t)
+	ctx := context.Background()
+	f := Filter{Repo: repoA, Ref: "main", Types: refWatchTypes()}
+	fake.SetRefChecks(repoA, "main", refChecks("s1", forge.RollupNone))
+	_, cancel := mustSubscribe(t, c, f)
+	c.Tick(ctx)
+	cancel()
+
+	clk.Advance(c.o.EvictAfter / 2)
+	c.Tick(ctx)
+	ch, _ := mustSubscribe(t, c, f)
+	fake.SetRefChecks(repoA, "main", refChecks("s1", forge.RollupPending))
+	c.Tick(ctx)
+	if ev := recvEvent(t, ch); ev.Type != forge.EventRefChecksStarted {
+		t.Fatalf("event = %+v, want ref_checks.started", ev)
+	}
+	wantCalls(t, fake, "RefChecks", 2)
+}
+
+func TestInvalidateRunRefetchesFreshEntry(t *testing.T) {
+	c, _, fake := newTestCache(t)
+	ctx := context.Background()
+	fake.SetRun(repoA, testRun(5, "in_progress", "", 1, runsT0))
+	if _, _, err := c.ReadRun(ctx, repoA, 5, ReadOpts{}); err != nil {
+		t.Fatal(err)
+	}
+
+	fake.SetRun(repoA, testRun(5, "completed", "success", 1, runsT0))
+	if err := c.Invalidate(ctx, forge.RunKey(repoA, 5)); err != nil {
+		t.Fatal(err)
+	}
+	wantCalls(t, fake, "Run", 2)
+	if run, _, err := c.ReadRun(ctx, repoA, 5, ReadOpts{}); err != nil || run.Status != "completed" {
+		t.Fatalf("ReadRun = %+v, %v, want completed", run, err)
+	}
+	wantCalls(t, fake, "Run", 2)
+}
+
+func TestInvalidateActionWhilePausedReturnsPause(t *testing.T) {
+	c, clk, fake := newTestCache(t)
+	ctx := context.Background()
+	fake.SetError("Runs", &forge.RateLimitError{RetryAfter: clk.Now().Add(time.Minute)})
+	if _, _, err := c.ReadRuns(ctx, repoA, "", ReadOpts{}); err == nil {
+		t.Fatal("ReadRuns: want rate limit error")
+	}
+
+	var rl *forge.RateLimitError
+	if err := c.Invalidate(ctx, forge.RunKey(repoA, 5)); !errors.As(err, &rl) {
+		t.Fatalf("err = %v, want RateLimitError", err)
+	}
+	wantCalls(t, fake, "Run", 0)
+}
+
+type restBudgetFake struct {
+	*forgetest.Fake
+	b forge.Budget
+}
+
+func (f restBudgetFake) RESTBudget() (forge.Budget, bool) { return f.b, true }
+
+func TestStatsCountsActionsEntries(t *testing.T) {
+	c, _, fake := newTestCache(t)
+	fake.SetRefChecks(repoA, "dev", refChecks("s1", forge.RollupPass))
+	mustReadRefChecks(t, c, "dev", ReadOpts{})
+	mustSubscribe(t, c, Filter{Repo: repoA, Ref: "main", Types: refWatchTypes()})
+
+	s := c.Stats()
+	if s.Keys != 2 || s.Hot != 1 || s.Cold != 1 {
+		t.Fatalf("keys=%d hot=%d cold=%d, want 2 1 1", s.Keys, s.Hot, s.Cold)
+	}
+}
+
+func TestStatsRESTBudget(t *testing.T) {
+	b := forge.Budget{Resource: "core", Limit: 5000, Remaining: 4900}
+	c := New(map[string]forge.Provider{provKey: restBudgetFake{Fake: forgetest.New(), b: b}}, DefaultOptions())
+
+	if got := c.Stats().RESTBudget[provKey]; got != b {
+		t.Fatalf("RESTBudget = %+v, want %+v", got, b)
+	}
 }
