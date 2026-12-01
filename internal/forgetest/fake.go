@@ -9,24 +9,31 @@ import (
 	"github.com/noamsto/forged/forge"
 )
 
+// maxRuns is the most runs ActionsProvider.Runs returns.
+const maxRuns = 100
+
 // Fake is a forge.Provider whose "remote truth" is set by the test. Safe for
 // concurrent use.
 type Fake struct {
-	mu       sync.Mutex
-	changes  map[forge.RepoRef][]forge.Change
-	search   map[string][]forge.Change
-	probe    map[forge.RepoRef]bool
-	failRepo map[forge.RepoRef]error
-	failAll  error
-	failFn   map[string]error
-	calls    map[string]int
-	refs     [][]forge.ChangeRef
-	opts     []forge.FetchOptions
-	convs    map[forge.ChangeRef]forge.Conversation
-	convRefs [][]forge.ChangeRef
-	viewer   string
-	gate     chan struct{}
-	entered  chan string
+	mu          sync.Mutex
+	changes     map[forge.RepoRef][]forge.Change
+	search      map[string][]forge.Change
+	probe       map[forge.RepoRef]bool
+	failRepo    map[forge.RepoRef]error
+	failAll     error
+	failFn      map[string]error
+	calls       map[string]int
+	refs        [][]forge.ChangeRef
+	opts        []forge.FetchOptions
+	convs       map[forge.ChangeRef]forge.Conversation
+	convRefs    [][]forge.ChangeRef
+	viewer      string
+	refChecks   map[forge.RepoRef]map[string]forge.RefChecks
+	runs        map[forge.RepoRef][]forge.Run
+	runOverride map[forge.RepoRef]map[int64]forge.Run
+	jobs        map[forge.RepoRef]map[int64]forge.Job
+	gate        chan struct{}
+	entered     chan string
 }
 
 func New() *Fake {
@@ -39,6 +46,11 @@ func New() *Fake {
 		calls:    map[string]int{},
 		convs:    map[forge.ChangeRef]forge.Conversation{},
 		entered:  make(chan string, 1024),
+
+		refChecks:   map[forge.RepoRef]map[string]forge.RefChecks{},
+		runs:        map[forge.RepoRef][]forge.Run{},
+		runOverride: map[forge.RepoRef]map[int64]forge.Run{},
+		jobs:        map[forge.RepoRef]map[int64]forge.Job{},
 	}
 }
 
@@ -46,6 +58,44 @@ func (f *Fake) SetChanges(r forge.RepoRef, cs []forge.Change) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.changes[r] = slices.Clone(cs)
+}
+
+var _ forge.ActionsProvider = (*Fake)(nil)
+
+func (f *Fake) SetRefChecks(r forge.RepoRef, ref string, rc forge.RefChecks) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.refChecks[r] == nil {
+		f.refChecks[r] = map[string]forge.RefChecks{}
+	}
+	f.refChecks[r][ref] = copyRefChecks(rc)
+}
+
+// SetRuns stores runs as given: newest first.
+func (f *Fake) SetRuns(r forge.RepoRef, runs []forge.Run) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.runs[r] = slices.Clone(runs)
+}
+
+// SetRun sets what Run returns for run.ID, overriding the list so a test can
+// make the list and single-run endpoints disagree.
+func (f *Fake) SetRun(r forge.RepoRef, run forge.Run) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.runOverride[r] == nil {
+		f.runOverride[r] = map[int64]forge.Run{}
+	}
+	f.runOverride[r][run.ID] = run
+}
+
+func (f *Fake) SetJob(r forge.RepoRef, job forge.Job) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.jobs[r] == nil {
+		f.jobs[r] = map[int64]forge.Job{}
+	}
+	f.jobs[r][job.ID] = copyJob(job)
 }
 
 func (f *Fake) SetSearch(q string, cs []forge.Change) {
@@ -328,6 +378,92 @@ func (f *Fake) Probe(ctx context.Context, r forge.RepoRef) (forge.ProbeResult, e
 		return forge.ProbeResult{}, err
 	}
 	return forge.ProbeResult{Changed: f.probe[r]}, nil
+}
+
+func (f *Fake) RefChecks(ctx context.Context, r forge.RepoRef, ref string) (forge.RefChecks, error) {
+	if err := f.enter(ctx, "RefChecks"); err != nil {
+		return forge.RefChecks{}, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.failRepo[r]; err != nil {
+		return forge.RefChecks{}, err
+	}
+	rc, ok := f.refChecks[r][ref]
+	if !ok {
+		return forge.RefChecks{}, forge.ErrNotFound
+	}
+	return copyRefChecks(rc), nil
+}
+
+func (f *Fake) Runs(ctx context.Context, r forge.RepoRef, branch string) (forge.RunList, error) {
+	if err := f.enter(ctx, "Runs"); err != nil {
+		return forge.RunList{}, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.failRepo[r]; err != nil {
+		return forge.RunList{}, err
+	}
+	var out forge.RunList
+	for _, run := range f.runs[r] {
+		if branch != "" && run.Branch != branch {
+			continue
+		}
+		if len(out.Runs) == maxRuns {
+			out.Truncated = true
+			break
+		}
+		out.Runs = append(out.Runs, run)
+	}
+	return out, nil
+}
+
+func (f *Fake) Run(ctx context.Context, r forge.RepoRef, id int64) (forge.Run, error) {
+	if err := f.enter(ctx, "Run"); err != nil {
+		return forge.Run{}, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.failRepo[r]; err != nil {
+		return forge.Run{}, err
+	}
+	if run, ok := f.runOverride[r][id]; ok {
+		return run, nil
+	}
+	for _, run := range f.runs[r] {
+		if run.ID == id {
+			return run, nil
+		}
+	}
+	return forge.Run{}, forge.ErrNotFound
+}
+
+func (f *Fake) Job(ctx context.Context, r forge.RepoRef, id int64) (forge.Job, error) {
+	if err := f.enter(ctx, "Job"); err != nil {
+		return forge.Job{}, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.failRepo[r]; err != nil {
+		return forge.Job{}, err
+	}
+	job, ok := f.jobs[r][id]
+	if !ok {
+		return forge.Job{}, forge.ErrNotFound
+	}
+	return copyJob(job), nil
+}
+
+func copyRefChecks(rc forge.RefChecks) forge.RefChecks {
+	rc.Checks.Runs = slices.Clone(rc.Checks.Runs)
+	return rc
+}
+
+func copyJob(j forge.Job) forge.Job {
+	j.Labels = slices.Clone(j.Labels)
+	j.Steps = slices.Clone(j.Steps)
+	return j
 }
 
 // light returns c as a fetch that did not select checks returns it.

@@ -217,3 +217,106 @@ func TestFakeGetManyOptions(t *testing.T) {
 		t.Fatalf("MaxChecksBatch = %d, want 20", got)
 	}
 }
+
+func TestFakeActions(t *testing.T) {
+	ctx := context.Background()
+	r := forge.RepoRef{Forge: "github", Host: "github.com", Owner: "o", Name: "r"}
+	bad := forge.RepoRef{Forge: "github", Host: "github.com", Owner: "o", Name: "bad"}
+	f := forgetest.New()
+
+	if _, err := f.RefChecks(ctx, r, "main"); !errors.Is(err, forge.ErrNotFound) {
+		t.Fatalf("absent RefChecks err = %v, want ErrNotFound", err)
+	}
+	if _, err := f.Run(ctx, r, 1); !errors.Is(err, forge.ErrNotFound) {
+		t.Fatalf("absent Run err = %v, want ErrNotFound", err)
+	}
+	if _, err := f.Job(ctx, r, 1); !errors.Is(err, forge.ErrNotFound) {
+		t.Fatalf("absent Job err = %v, want ErrNotFound", err)
+	}
+
+	rc := forge.RefChecks{Repo: r, Ref: "main", SHA: "abc", Checks: forge.Checks{Rollup: forge.RollupPass}}
+	f.SetRefChecks(r, "main", rc)
+	got, err := f.RefChecks(ctx, r, "main")
+	if err != nil || got.SHA != "abc" {
+		t.Fatalf("RefChecks = %+v, %v", got, err)
+	}
+
+	f.SetRuns(r, []forge.Run{
+		{ID: 3, Branch: "a", Status: "queued"},
+		{ID: 2, Branch: "b", Status: "completed"},
+		{ID: 1, Branch: "a", Status: "completed"},
+	})
+	all, err := f.Runs(ctx, r, "")
+	if err != nil || len(all.Runs) != 3 || all.Truncated {
+		t.Fatalf("Runs all = %+v, %v", all, err)
+	}
+	onA, err := f.Runs(ctx, r, "a")
+	if err != nil || len(onA.Runs) != 2 || onA.Runs[0].ID != 3 || onA.Runs[1].ID != 1 {
+		t.Fatalf("Runs a = %+v, %v", onA, err)
+	}
+	all.Runs[0].Status = "mutated"
+	if again, _ := f.Runs(ctx, r, ""); again.Runs[0].Status != "queued" {
+		t.Fatal("Runs returned the stored slice, not a copy")
+	}
+
+	many := make([]forge.Run, 130)
+	for i := range many {
+		many[i] = forge.Run{ID: int64(1000 - i)}
+	}
+	f.SetRuns(r, many)
+	capped, err := f.Runs(ctx, r, "")
+	if err != nil || len(capped.Runs) != 100 || !capped.Truncated {
+		t.Fatalf("Runs capped = %d truncated=%v, %v", len(capped.Runs), capped.Truncated, err)
+	}
+
+	f.SetRuns(r, []forge.Run{{ID: 7, Status: "in_progress"}})
+	fromList, err := f.Run(ctx, r, 7)
+	if err != nil || fromList.Status != "in_progress" {
+		t.Fatalf("Run from list = %+v, %v", fromList, err)
+	}
+	f.SetRun(r, forge.Run{ID: 7, Status: "completed"})
+	over, err := f.Run(ctx, r, 7)
+	if err != nil || over.Status != "completed" {
+		t.Fatalf("Run override = %+v, %v", over, err)
+	}
+	if l, _ := f.Runs(ctx, r, ""); l.Runs[0].Status != "in_progress" {
+		t.Fatalf("override changed the list: %+v", l.Runs[0])
+	}
+	if n := f.Calls("Run"); n != 3 {
+		t.Fatalf("Calls(Run) = %d, want 3", n)
+	}
+
+	f.SetJob(r, forge.Job{ID: 9, Name: "build", Labels: []string{"x"}})
+	j, err := f.Job(ctx, r, 9)
+	if err != nil || j.Name != "build" {
+		t.Fatalf("Job = %+v, %v", j, err)
+	}
+	j.Labels[0] = "mutated"
+	if j2, _ := f.Job(ctx, r, 9); j2.Labels[0] != "x" {
+		t.Fatal("Job returned stored labels, not a copy")
+	}
+
+	boom := errors.New("boom")
+	f.SetError("Runs", boom)
+	if _, err := f.Runs(ctx, r, ""); !errors.Is(err, boom) {
+		t.Fatalf("SetError Runs err = %v, want boom", err)
+	}
+
+	f.SetRefChecks(bad, "main", rc)
+	f.SetRuns(bad, []forge.Run{{ID: 1}})
+	f.SetJob(bad, forge.Job{ID: 1})
+	f.FailRepo(bad, boom)
+	f.SetError("Runs", nil)
+	if _, err := f.RefChecks(ctx, bad, "main"); !errors.Is(err, boom) {
+		t.Fatalf("FailRepo RefChecks err = %v", err)
+	}
+	if _, err := f.Runs(ctx, bad, ""); !errors.Is(err, boom) {
+		t.Fatalf("FailRepo Runs err = %v", err)
+	}
+	if _, err := f.Run(ctx, bad, 1); !errors.Is(err, boom) {
+		t.Fatalf("FailRepo Run err = %v", err)
+	}
+	if _, err := f.Job(ctx, bad, 1); !errors.Is(err, boom) {
+		t.Fatalf("FailRepo Job err = %v", err)
+	}
+}
