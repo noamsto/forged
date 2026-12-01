@@ -513,7 +513,11 @@ func TestStatusShowsPausedUntil(t *testing.T) {
 	}
 	var out struct {
 		Stats struct {
-			PausedUntil map[string]time.Time `json:"PausedUntil"`
+			PausedUntil   map[string]time.Time `json:"PausedUntil"`
+			LastRateLimit map[string]struct {
+				Method string
+				Until  time.Time
+			} `json:"LastRateLimit"`
 		} `json:"stats"`
 	}
 	if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
@@ -521,6 +525,10 @@ func TestStatusShowsPausedUntil(t *testing.T) {
 	}
 	if got := out.Stats.PausedUntil["github/github.com"]; !got.Equal(until) {
 		t.Fatalf("PausedUntil = %v, want %v\n%s", got, until, &stdout)
+	}
+	last := out.Stats.LastRateLimit["github/github.com"]
+	if last.Method != "GetMany" || !last.Until.Equal(until) {
+		t.Fatalf("LastRateLimit = %+v, want Method GetMany until %v\n%s", last, until, &stdout)
 	}
 	d.stop(t)
 }

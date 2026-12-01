@@ -1,0 +1,23 @@
+direction: right
+
+readers: "Readers\n(gh shim, status bars, prdash)" {shape: person}
+read: "cache.Read\nmax-age 30s, SWR"
+sched: "Scheduler Tick\npollList / probe"
+fetchList: "cache.fetchList\nmeter: Calls[ByBranch]"
+bybranch: "github.ByBranch\npullRequests(first:100)\n× lightFields (4 nested conns)" {style.stroke: red; style.stroke-width: 3}
+getmany: "GetMany\n~1 pt / batch"
+listopen: "ListOpen\nfirst:50 → 2 pts / page"
+budget: "GitHub primary GraphQL budget\n5,000 pts / hour" {shape: cylinder}
+pause: "notePause → PausedUntil\n= X-RateLimit-Reset (up to 1 h)"
+restgauge: "gh api rate_limit\n(different window: looks healthy)" {style.stroke-dash: 3}
+
+readers -> read: "~825 ByBranch/h"
+read -> fetchList: "sync / refresh"
+sched -> fetchList: poll
+fetchList -> bybranch
+fetchList -> listopen
+bybranch -> budget: "4 pts each\n~3,300 pts/h" {style.stroke: red}
+getmany -> budget: "~1,000 pts/h"
+listopen -> budget: "~630 pts/h"
+budget -> pause: "remaining 0\n(~4,900 pts/h burn)" {style.stroke: red}
+budget -> restgauge: "not this bucket" {style.stroke-dash: 3}

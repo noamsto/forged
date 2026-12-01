@@ -642,6 +642,32 @@ func TestListOpenPaginates(t *testing.T) {
 	}
 }
 
+func TestListOpenStopsAtCap(t *testing.T) {
+	p, fake := newProvider(t, func(w http.ResponseWriter, _ gqlRequest, n int) {
+		nodes := make([]string, 30)
+		for i := range nodes {
+			nodes[i] = minimalPR(n*100 + i)
+		}
+		_, _ = w.Write(byBranchPageBody(nodes, true, fmt.Sprintf("c%d", n)))
+	})
+
+	got, err := p.ListOpen(context.Background(), alpha)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if n := len(fake.posts()); n != 34 {
+		t.Errorf("POSTs = %d, want 34", n)
+	}
+	if len(got) != 1000 {
+		t.Fatalf("changes = %d, want 1000", len(got))
+	}
+	// Page 34 contributes only its first 10 nodes (3400..3409); the last 20 received are dropped.
+	if got[0].Number != 3409 {
+		t.Errorf("newest kept = #%d, want #3409", got[0].Number)
+	}
+}
+
 func TestByBranchSendsHeadRefAndAllStates(t *testing.T) {
 	p, fake := newProvider(t, serveFixture("bybranch.json", t))
 
@@ -670,6 +696,122 @@ func TestByBranchSendsHeadRefAndAllStates(t *testing.T) {
 	}
 	if got[0].Head.Ref != "feat/x" || got[0].Repo != alpha {
 		t.Errorf("first = %+v", got[0])
+	}
+}
+
+func byBranchPageBody(nodes []string, hasNext bool, cursor string) []byte {
+	return fmt.Appendf(nil, `{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":%t,"endCursor":%q},"nodes":[%s]}}}}`,
+		hasNext, cursor, strings.Join(nodes, ","))
+}
+
+func TestByBranchPaginates(t *testing.T) {
+	p, fake := newProvider(t, func(w http.ResponseWriter, _ gqlRequest, n int) {
+		if n == 1 {
+			_, _ = w.Write(byBranchPageBody([]string{minimalPR(9)}, true, "c1"))
+			return
+		}
+		_, _ = w.Write(byBranchPageBody([]string{minimalPR(4)}, false, ""))
+	})
+
+	got, err := p.ByBranch(context.Background(), alpha, "feat/x")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	posts := fake.posts()
+	if len(posts) != 2 {
+		t.Fatalf("POSTs = %d, want 2", len(posts))
+	}
+	if !posts[1].hasVar("c1") {
+		t.Errorf("second request variables = %v, want the page-1 endCursor", posts[1].Variables)
+	}
+	for i, post := range posts {
+		for _, want := range []string{"headRefName:$b,first:20", "after:$c"} {
+			if !strings.Contains(post.Query, want) {
+				t.Errorf("request %d query lacks %q:\n%s", i, want, post.Query)
+			}
+		}
+	}
+	var numbers []int
+	for _, c := range got {
+		numbers = append(numbers, c.Number)
+	}
+	if want := []int{9, 4}; !slices.Equal(numbers, want) {
+		t.Errorf("numbers = %v, want %v", numbers, want)
+	}
+}
+
+func TestByBranchStopsAtCap(t *testing.T) {
+	p, fake := newProvider(t, func(w http.ResponseWriter, _ gqlRequest, n int) {
+		nodes := make([]string, 20)
+		for i := range nodes {
+			nodes[i] = minimalPR(n*100 + i)
+		}
+		_, _ = w.Write(byBranchPageBody(nodes, true, fmt.Sprintf("c%d", n)))
+	})
+
+	got, err := p.ByBranch(context.Background(), alpha, "feat/x")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if n := len(fake.posts()); n != 5 {
+		t.Errorf("POSTs = %d, want 5", n)
+	}
+	if len(got) != 100 {
+		t.Errorf("changes = %d, want 100", len(got))
+	}
+}
+
+func TestByBranchPageFailureFailsCall(t *testing.T) {
+	tests := []struct {
+		name   string
+		second func(w http.ResponseWriter)
+		check  func(t *testing.T, err error)
+	}{
+		{
+			"rate limited",
+			func(w http.ResponseWriter) {
+				w.Header().Set("X-RateLimit-Remaining", "0")
+				w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"message":"API rate limit exceeded"}`))
+			},
+			func(t *testing.T, err error) {
+				var rl *forge.RateLimitError
+				if !errors.As(err, &rl) {
+					t.Fatalf("err = %v, want *forge.RateLimitError", err)
+				}
+			},
+		},
+		{
+			"null node",
+			func(w http.ResponseWriter) {
+				_, _ = w.Write(byBranchPageBody([]string{"null"}, false, ""))
+			},
+			func(t *testing.T, err error) {
+				if err == nil {
+					t.Fatal("err = nil, want an error")
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p, _ := newProvider(t, func(w http.ResponseWriter, _ gqlRequest, n int) {
+				if n == 1 {
+					_, _ = w.Write(byBranchPageBody([]string{minimalPR(9)}, true, "c1"))
+					return
+				}
+				tt.second(w)
+			})
+
+			got, err := p.ByBranch(context.Background(), alpha, "feat/x")
+			tt.check(t, err)
+			if got != nil {
+				t.Errorf("got = %+v, want nil", got)
+			}
+		})
 	}
 }
 
@@ -717,6 +859,9 @@ func TestRateLimitForbiddenWithReset(t *testing.T) {
 	}
 	if !rl.RetryAfter.Equal(reset) {
 		t.Errorf("RetryAfter = %v, want %v", rl.RetryAfter, reset)
+	}
+	if rl.Kind != forge.RateLimitPrimary {
+		t.Errorf("Kind = %v, want primary", rl.Kind)
 	}
 }
 
@@ -890,9 +1035,147 @@ func TestGraphQLRateLimitOnHTTP200(t *testing.T) {
 	}
 	if !errors.As(got[ref].Err, &rl) {
 		t.Errorf("GetMany ref err = %v, want *forge.RateLimitError", got[ref].Err)
+	} else if rl.Kind != forge.RateLimitPrimary {
+		t.Errorf("GetMany Kind = %v, want primary", rl.Kind)
 	}
 	if _, err := p.ListOpen(context.Background(), alpha); !errors.As(err, &rl) {
 		t.Errorf("ListOpen err = %v, want *forge.RateLimitError", err)
+	} else if rl.Kind != forge.RateLimitPrimary {
+		t.Errorf("ListOpen Kind = %v, want primary", rl.Kind)
+	}
+}
+
+func TestGraphQLRateLimitOnHTTP200WithHeadroomIsSecondary(t *testing.T) {
+	p, _ := newProvider(t, func(w http.ResponseWriter, _ gqlRequest, _ int) {
+		w.Header().Set("X-RateLimit-Remaining", "1200")
+		_, _ = w.Write([]byte(`{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}`))
+	})
+
+	_, err := p.ListOpen(context.Background(), alpha)
+
+	var rl *forge.RateLimitError
+	if !errors.As(err, &rl) {
+		t.Fatalf("err = %v, want *forge.RateLimitError", err)
+	}
+	if rl.Kind != forge.RateLimitSecondary {
+		t.Errorf("Kind = %v, want secondary", rl.Kind)
+	}
+}
+
+func TestGraphQLRateLimitOnHTTP200IgnoresUserText(t *testing.T) {
+	pr := strings.Replace(minimalPR(5), `"title":"t5"`, `"title":"abuse detection secondary rate limit"`, 1)
+	p, _ := newProvider(t, func(w http.ResponseWriter, _ gqlRequest, _ int) {
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+		_, _ = w.Write(byBranchPageBody([]string{pr}, false, ""))
+	})
+
+	_, err := p.ListOpen(context.Background(), alpha)
+
+	var rl *forge.RateLimitError
+	if !errors.As(err, &rl) {
+		t.Fatalf("err = %v, want *forge.RateLimitError", err)
+	}
+	if rl.Kind != forge.RateLimitPrimary {
+		t.Errorf("Kind = %v, want primary", rl.Kind)
+	}
+}
+
+func TestGraphQLRateLimitOnHTTP200SecondaryMessageIsSecondary(t *testing.T) {
+	p, _ := newProvider(t, func(w http.ResponseWriter, _ gqlRequest, _ int) {
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+		_, _ = w.Write([]byte(`{"data":null,"errors":[{"type":"RATE_LIMITED","message":"You have exceeded a secondary rate limit."}]}`))
+	})
+
+	_, err := p.ListOpen(context.Background(), alpha)
+
+	var rl *forge.RateLimitError
+	if !errors.As(err, &rl) {
+		t.Fatalf("err = %v, want *forge.RateLimitError", err)
+	}
+	if rl.Kind != forge.RateLimitSecondary {
+		t.Errorf("Kind = %v, want secondary", rl.Kind)
+	}
+}
+
+func TestBudgetFromGraphQLHeaders(t *testing.T) {
+	reset := time.Now().Add(40 * time.Minute).Unix()
+	p, _ := newProvider(t, func(w http.ResponseWriter, _ gqlRequest, n int) {
+		switch n {
+		case 1:
+			w.Header().Set("X-RateLimit-Limit", "5000")
+			w.Header().Set("X-RateLimit-Remaining", "3172")
+			w.Header().Set("X-RateLimit-Used", "1828")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset, 10))
+			w.Header().Set("X-RateLimit-Resource", "graphql")
+			_, _ = w.Write([]byte(`{"data":{"r0":{"pr5":` + minimalPR(5) + `}}}`))
+		case 2:
+			_, _ = w.Write([]byte(`{"data":{"r0":{"pr5":` + minimalPR(5) + `}}}`))
+		default:
+			w.Header().Set("X-RateLimit-Limit", "5000")
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Used", "5000")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset+60, 10))
+			w.Header().Set("X-RateLimit-Resource", "graphql")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message":"API rate limit exceeded"}`))
+		}
+	})
+	if _, ok := p.Budget(); ok {
+		t.Fatal("Budget() ok before any request, want false")
+	}
+
+	before := time.Now()
+	if _, err := p.Get(context.Background(), alpha, 5); err != nil {
+		t.Fatal(err)
+	}
+	after := time.Now()
+
+	b, ok := p.Budget()
+	if !ok {
+		t.Fatal("Budget() ok = false after a response with rate-limit headers")
+	}
+	want := forge.Budget{Resource: "graphql", Limit: 5000, Remaining: 3172, Used: 1828, Reset: time.Unix(reset, 0)}
+	if b.Resource != want.Resource || b.Limit != want.Limit || b.Remaining != want.Remaining || b.Used != want.Used || !b.Reset.Equal(want.Reset) {
+		t.Errorf("Budget = %+v, want %+v", b, want)
+	}
+	if b.ObservedAt.Before(before) || b.ObservedAt.After(after) {
+		t.Errorf("ObservedAt = %v, want in [%v, %v]", b.ObservedAt, before, after)
+	}
+
+	if _, err := p.Get(context.Background(), alpha, 5); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := p.Budget(); got != b {
+		t.Errorf("Budget after a header-less response = %+v, want unchanged %+v", got, b)
+	}
+
+	_, err := p.Get(context.Background(), alpha, 5)
+	var rl *forge.RateLimitError
+	if !errors.As(err, &rl) {
+		t.Fatalf("err = %v, want *forge.RateLimitError", err)
+	}
+	if got, _ := p.Budget(); got.Remaining != 0 || got.Used != 5000 || !got.Reset.Equal(time.Unix(reset+60, 0)) {
+		t.Errorf("Budget after a 403 rate limit = %+v, want remaining 0, used 5000, reset %d", got, reset+60)
+	}
+}
+
+func TestBudgetWithoutResetHeaderHasZeroReset(t *testing.T) {
+	p, _ := newProvider(t, func(w http.ResponseWriter, _ gqlRequest, _ int) {
+		w.Header().Set("X-RateLimit-Remaining", "3172")
+		_, _ = w.Write([]byte(`{"data":{"r0":{"pr5":` + minimalPR(5) + `}}}`))
+	})
+	if _, err := p.Get(context.Background(), alpha, 5); err != nil {
+		t.Fatal(err)
+	}
+
+	b, ok := p.Budget()
+	if !ok {
+		t.Fatal("Budget() ok = false after a response with X-RateLimit-Remaining")
+	}
+	if !b.Reset.IsZero() {
+		t.Errorf("Reset = %v, want zero time when X-RateLimit-Reset is absent", b.Reset)
 	}
 }
 
@@ -944,13 +1227,16 @@ func TestRateLimitShapes(t *testing.T) {
 		headers map[string]string
 		body    string
 		want    time.Duration // 0: not a rate limit
+		kind    forge.RateLimitKind
+		wantRes string
 	}{
-		{"403 secondary no headers", http.StatusForbidden, nil, secondary, time.Minute},
-		{"429 secondary no headers", http.StatusTooManyRequests, nil, secondary, time.Minute},
-		{"403 secondary with Retry-After", http.StatusForbidden, map[string]string{"Retry-After": "90"}, secondary, 90 * time.Second},
-		{"403 abuse detection", http.StatusForbidden, nil, `{"message":"You have triggered an abuse detection mechanism."}`, time.Minute},
-		{"403 Retry-After with headroom", http.StatusForbidden, map[string]string{"Retry-After": "30", "X-RateLimit-Remaining": "4999"}, `{"message":"forbidden"}`, 30 * time.Second},
-		{"403 permission", http.StatusForbidden, map[string]string{"X-RateLimit-Remaining": "4999"}, `{"message":"Resource not accessible"}`, 0},
+		{"403 secondary no headers", http.StatusForbidden, nil, secondary, time.Minute, forge.RateLimitSecondary, ""},
+		{"429 secondary no headers", http.StatusTooManyRequests, nil, secondary, time.Minute, forge.RateLimitSecondary, ""},
+		{"429 bare no headers", http.StatusTooManyRequests, nil, `{}`, time.Minute, forge.RateLimitSecondary, ""},
+		{"403 secondary with Retry-After", http.StatusForbidden, map[string]string{"Retry-After": "90", "X-RateLimit-Resource": "graphql"}, secondary, 90 * time.Second, forge.RateLimitSecondary, "graphql"},
+		{"403 abuse detection", http.StatusForbidden, nil, `{"message":"You have triggered an abuse detection mechanism."}`, time.Minute, forge.RateLimitSecondary, ""},
+		{"403 Retry-After with headroom", http.StatusForbidden, map[string]string{"Retry-After": "30", "X-RateLimit-Remaining": "4999"}, `{"message":"forbidden"}`, 30 * time.Second, forge.RateLimitSecondary, ""},
+		{"403 permission", http.StatusForbidden, map[string]string{"X-RateLimit-Remaining": "4999"}, `{"message":"Resource not accessible"}`, 0, "", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -982,6 +1268,12 @@ func TestRateLimitShapes(t *testing.T) {
 			}
 			if rl.RetryAfter.Before(before.Add(tt.want)) || rl.RetryAfter.After(after.Add(tt.want)) {
 				t.Errorf("RetryAfter = %v, want now+%v (now in [%v, %v])", rl.RetryAfter, tt.want, before, after)
+			}
+			if rl.Kind != tt.kind {
+				t.Errorf("Kind = %v, want %v", rl.Kind, tt.kind)
+			}
+			if rl.Resource != tt.wantRes {
+				t.Errorf("Resource = %q, want %q", rl.Resource, tt.wantRes)
 			}
 		})
 	}
