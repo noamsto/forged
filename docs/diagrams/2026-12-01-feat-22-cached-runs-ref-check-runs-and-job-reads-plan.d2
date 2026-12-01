@@ -1,0 +1,34 @@
+direction: right
+callers: "agents, merge gates" {shape: person}
+cli: "internal/cli + ghcompat" {
+  pr: "forged pr (unchanged)"
+  run: "NEW forged run list|view (gh fallback)"
+  job: "NEW forged job view"
+  checks: "NEW forged checks REF"
+  watch: "forged watch --pr | NEW --ref | NEW --run"
+}
+client: "client: NEW RefChecks Runs Run Job, Subscribe Ref/RunID, ErrStaleDaemon"
+srv: "internal/server: NEW /v1/ref-checks /v1/runs /v1/run /v1/job, watch ref/run + X-Forged-Target"
+cache: "internal/cache" {
+  pr: "changeEntry / listEntry (PR engine, unchanged)"
+  act: "NEW actions.go: actionEntry, Read*, planActions, evictActions"
+  runs: "NEW runs.go: diffRuns + runBase per (repo, run)"
+  filter: "watch.go Filter: PR needs Number>0; NEW Ref/RunID targets"
+}
+forge: "forge: NEW Run/Job/RefChecks, keys, ActionsProvider, DiffRefChecks, run.* / ref_checks.* events"
+gh: "internal/github" {
+  gql: "NEW refchecks.go: object(expression) GraphQL, Tag peel"
+  rest: "NEW actions.go: REST runs/run/job, core budget bucket"
+}
+callers -> cli
+cli.run -> client
+cli.job -> client
+cli.checks -> client
+cli.watch -> client
+client -> srv
+srv -> cache.act
+cache.act -> cache.runs
+cache.act -> gh.gql
+cache.act -> gh.rest
+cache.act -> cache.filter: "emit events"
+cache.act -> forge

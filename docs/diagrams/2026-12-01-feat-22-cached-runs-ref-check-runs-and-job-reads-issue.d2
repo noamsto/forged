@@ -1,0 +1,17 @@
+direction: right
+gh: "gh run list/view/watch, gh api commits/REF/check-runs" {shape: person}
+gh -> sleep: poll in sleep loops
+sleep: sleep loops in callers
+cli: internal/cli + ghcompat\n(forged pr view|list, watch) {
+  pr: forged pr
+  watch: forged watch --pr
+}
+srv: internal/server\n/v1/change(s) /v1/watch
+cache: internal/cache\nchangeEntry / listEntry\nPR-only keys {
+  gap: no runs, ref checks or jobs {style.stroke-dash: 3; style.font-color: red}
+}
+prov: internal/github\nGraphQL PR reads + REST Probe\nonly
+cli.pr -> srv -> cache -> prov
+cli.watch -> srv: "Filter{Repo, Number}"
+cache -> srv: ChangeEvent (Number > 0)
+sleep -> prov: bypasses the cache {style.stroke-dash: 3; style.stroke: red}
