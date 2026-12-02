@@ -351,6 +351,22 @@ func TestRunViewBranchServesAPROpenedAfterTheCachedList(t *testing.T) {
 	}
 }
 
+// TestRunViewBranchOnlyClosedFallsBack: gh serves the newest PR on a branch in
+// any state, so a branch whose PRs are all closed or merged is not "not found":
+// forged hands gh the question rather than answer it wrongly.
+func TestRunViewBranchOnlyClosedFallsBack(t *testing.T) {
+	e := newRunEnv(t)
+	merged := branchPR(213, forge.StateMerged, "feat/x")
+	e.serve(t).SetChanges(merged.Repo, []forge.Change{merged})
+
+	args := []string{"pr", "view", "feat/x", "-R", "noamsto/prdash", "--json", "number,state"}
+	code, stdout, stderr := e.run(t, args...)
+	e.wantFallback(t, code, stdout, args)
+	if strings.Contains(stderr, "no pull requests found") {
+		t.Errorf("stderr = %q, want no no-match answer for a branch with a merged PR", stderr)
+	}
+}
+
 // TestRunViewBranchFullListFallsBack: a by-branch list at the provider's cap
 // says "these 100", not "these are all", so it cannot prove the branch has no
 // open PR. Forged hands gh the question instead of answering it.

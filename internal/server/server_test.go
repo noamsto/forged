@@ -866,12 +866,10 @@ func TestIncludeCommitsOnListAndChange(t *testing.T) {
 	if a := byNum[1].Commits[0].Authors; len(a) != 1 || a[0].ID != "U1" || a[0].Login != "noam" || a[0].Email != "noam@example.com" {
 		t.Fatalf("commit authors = %+v", a)
 	}
-	// A change with no commits of its own is still served: the empty list is
-	// omitted on the wire, since encoding/json omits an empty slice under
-	// omitempty, nil or not. What an omitted list means is ghcompat's call (its
-	// servable and shape), and a real change always has at least one commit.
-	if cs := byNum[2].Commits; cs != nil {
-		t.Fatalf("change 2 commits = %+v, want none", cs)
+	// A change with no commits of its own keeps an empty, non-nil list on the
+	// wire, so a reader can tell it from a list that was never fetched.
+	if cs := byNum[2].Commits; cs == nil || len(cs) != 0 {
+		t.Fatalf("change 2 commits = %#v, want empty non-nil", cs)
 	}
 	if n := h.fake.Calls("Commits"); n != 1 {
 		t.Fatalf("Commits calls = %d, want 1 for the whole set", n)

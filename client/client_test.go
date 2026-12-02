@@ -540,6 +540,17 @@ func TestCommitsGuardIsOnChangeOnly(t *testing.T) {
 	}
 }
 
+func TestCommitsEmptyListIsNotStale(t *testing.T) {
+	c := chg(1, forge.StateOpen, "alice")
+	c.Commits = []forge.Commit{}
+	cl := oldDaemon(t, []forge.Change{c})
+
+	got, err := cl.Change(context.Background(), repo, 1, client.ReadOptions{Commits: true})
+	if err != nil || got.Commits == nil || len(got.Commits) != 0 {
+		t.Errorf("Change = %#v, %v, want an empty non-nil commits list and no error", got.Commits, err)
+	}
+}
+
 func actionsHandler(got *captured, body any) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got.mu.Lock()

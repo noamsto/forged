@@ -134,7 +134,7 @@ type Change struct {
 	// Conversation is set only on responses that asked for it, never in cached values.
 	Conversation *Conversation `json:"conversation,omitempty"`
 	// Commits is set only on responses that asked for it, never in cached values.
-	Commits []Commit `json:"commits,omitempty"`
+	Commits []Commit `json:"commits,omitzero"`
 }
 
 func (c Change) IsOpen() bool { return c.State == StateOpen }

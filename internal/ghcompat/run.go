@@ -112,7 +112,8 @@ const byBranchCap = 100
 // resolveBranch turns a branch-name target into the number to serve. The
 // highest open number wins: numbers only grow, so that is the most recently
 // opened PR on the branch, which is what gh serves; closed and merged ones are
-// ignored, so a branch reopened as a new PR is not shadowed by the old one.
+// ignored, so a branch reopened as a new PR is not shadowed by the old one. A
+// branch with only closed or merged PRs falls back to gh, which serves them.
 // Only a fresh read may answer that the branch has nothing open: the first one
 // is served from the daemon's cache, and a PR opened since that fetch is exactly
 // the case gh would find.
@@ -138,6 +139,11 @@ func resolveBranch(ctx context.Context, c *client.Client, repo forge.RepoRef, br
 	}
 	if len(fresh) >= byBranchCap {
 		return 0, fmt.Errorf("branch %q: the by-branch list is full at %d changes, which cannot prove there is no open PR", branch, byBranchCap)
+	}
+	// gh serves the newest PR in any state when none is open; forged does not,
+	// so a branch with only closed or merged PRs is gh's to answer.
+	if len(fresh) > 0 {
+		return 0, fmt.Errorf("branch %q has only closed or merged PRs, which gh serves and forged does not", branch)
 	}
 	return 0, &branchNotFound{branch: branch}
 }
