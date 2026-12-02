@@ -167,6 +167,8 @@ func servable(c forge.Change, fields []string) error {
 		return errors.New("latest reviews are truncated")
 	case (has("comments") || has("reviews") || has("reviewThreads")) && c.Conversation == nil:
 		return errors.New("conversation is missing")
+	case has("commits") && c.Commits == nil:
+		return errors.New("commits were not fetched")
 	case has("reviewThreads") && conv.ThreadsTruncated:
 		return errors.New("review threads are truncated")
 	case has("comments") && conv.CommentsTruncated:
@@ -194,6 +196,7 @@ func readOptions(req Request, env func(string) string) (client.ReadOptions, erro
 		Checks: slices.ContainsFunc(req.Fields, func(f string) bool {
 			return f == "statusCheckRollup" || f == "checkRuns"
 		}),
+		Commits: slices.Contains(req.Fields, "commits"),
 	}
 	if err := applyMaxAge(&o, req.MaxAge, env); err != nil {
 		return client.ReadOptions{}, err

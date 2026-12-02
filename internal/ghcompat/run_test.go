@@ -486,6 +486,32 @@ func TestRunServesCommentsAndReviews(t *testing.T) {
 	}
 }
 
+// TestRunServesViewCommits: --json commits is answered from the daemon, in gh's
+// own shape (testdata/view_commits.golden, captured from gh's output for the
+// same PR) — the served commits can only come from the include=commits fetch,
+// since the change the daemon caches holds none.
+func TestRunServesViewCommits(t *testing.T) {
+	e := newRunEnv(t)
+	c := committedChange()
+	fake := e.serve(t)
+	fake.SetChanges(c.Repo, []forge.Change{setCommits(t, fake, c)})
+
+	code, stdout, stderr := e.run(t, "pr", "view", "213", "-R", "noamsto/prdash", "--json", "commits")
+	if code != 0 {
+		t.Fatalf("exit = %d, stderr: %s", code, stderr)
+	}
+	want, err := os.ReadFile(filepath.Join("testdata", "view_commits.golden"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stdout != string(want) {
+		t.Errorf("stdout:\n%s\nwant:\n%s", stdout, want)
+	}
+	if _, called := e.stubArgv(t); called {
+		t.Error("stub gh was called")
+	}
+}
+
 func TestRunListAuthor(t *testing.T) {
 	repo := refUser().Repo
 	mk := func(n int, login string) forge.Change {
@@ -538,12 +564,47 @@ func TestRunListConversationFields(t *testing.T) {
 	}
 }
 
+// TestRunListCommits: `gh pr list --json commits` is served too, each change
+// carrying its own commits in gh's order (oldest first).
+func TestRunListCommits(t *testing.T) {
+	e := newRunEnv(t)
+	c := committedChange()
+	fake := e.serve(t)
+	fake.SetChanges(c.Repo, []forge.Change{setCommits(t, fake, c)})
+
+	code, stdout, stderr := e.run(t, "pr", "list", "-R", "noamsto/prdash", "-s", "all", "-H", c.Head.Ref,
+		"--json", "number,commits", "-q", `[.[0].commits[].oid] | join(",")`)
+	if code != 0 {
+		t.Fatalf("exit = %d, stderr: %s", code, stderr)
+	}
+	want := "29013b709fc074e90edbca22f58c82fafe10f73c,ab3efc24f8e74f7588f06d0d368d31279166950d\n"
+	if stdout != want {
+		t.Errorf("stdout = %q, want %q", stdout, want)
+	}
+	if _, called := e.stubArgv(t); called {
+		t.Error("stub gh was called")
+	}
+}
+
 func setConversation(t *testing.T, fake *forgetest.Fake, c forge.Change) {
 	t.Helper()
 	if c.Conversation == nil {
 		t.Fatal("change has no conversation")
 	}
 	fake.SetConversation(forge.ChangeRef{Repo: c.Repo, Number: c.Number}, *c.Conversation)
+}
+
+// setCommits scripts c's commits on the provider and returns c without them:
+// a cached change never holds commits, so what the daemon serves can only be
+// the include=commits fetch.
+func setCommits(t *testing.T, fake *forgetest.Fake, c forge.Change) forge.Change {
+	t.Helper()
+	if c.Commits == nil {
+		t.Fatal("change has no commits")
+	}
+	fake.SetCommits(forge.ChangeRef{Repo: c.Repo, Number: c.Number}, c.Commits)
+	c.Commits = nil
+	return c
 }
 
 func TestReadOptionsChecksForRollupFields(t *testing.T) {
@@ -568,6 +629,22 @@ func TestServableRefusesOmittedChecks(t *testing.T) {
 		if err := servable(c, []string{f}); err == nil || err.Error() != "checks were not fetched" {
 			t.Errorf("servable(%s) = %v", f, err)
 		}
+	}
+	if err := servable(c, []string{"title"}); err != nil {
+		t.Errorf("servable(title) = %v", err)
+	}
+}
+
+// TestServableRefusesUnfetchedCommits is the old-daemon oracle: a daemon that
+// never fills Commits must not be served an empty array as if the PR had none.
+func TestServableRefusesUnfetchedCommits(t *testing.T) {
+	c := forge.Change{CreatedAt: time.Now()}
+	if err := servable(c, []string{"commits"}); err == nil || err.Error() != "commits were not fetched" {
+		t.Errorf("servable(commits) = %v, want \"commits were not fetched\"", err)
+	}
+	c.Commits = []forge.Commit{}
+	if err := servable(c, []string{"commits"}); err != nil {
+		t.Errorf("servable(commits) with commits = %v", err)
 	}
 	if err := servable(c, []string{"title"}); err != nil {
 		t.Errorf("servable(title) = %v", err)
