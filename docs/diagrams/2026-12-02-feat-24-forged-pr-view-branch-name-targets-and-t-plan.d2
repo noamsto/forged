@@ -1,0 +1,29 @@
+direction: down
+
+callers: {
+  branch_call: "gh pr view <branch-name>"
+  commits_call: "gh pr view 213 --json commits"
+}
+
+parse: "ghcompat.Parse (args.go)\nNEW: branch-shaped targets -> Request.Branch\ncommits accepted in fieldShapers"
+
+callers.branch_call -> parse
+callers.commits_call -> parse
+
+serve: "ghcompat.serve\nNEW: resolveBranch -> most recent OPEN\nNEW: readOptions.Commits, servable guard"
+parse -> serve
+
+resolve: "client.ByBranch -> GET /v1/changes?head=BRANCH\n(cached list) -> number"
+serve -> resolve: "branch target"
+
+change: "ghcompat -> client.Change -> GET /v1/change\ninclude=commits when requested"
+serve -> change: "number target (as before)"
+
+attach: "NEW server withCommits (cap 50)\n-> cache.ReadCommits (stamp: updatedAt+head SHA)"
+change -> attach
+
+provider: "NEW github.Commits\ncommits(first:100) chunked, metered \"Commits\""
+attach -> provider
+
+gh_err: "no match: gh-shaped error, exit 1,\nno fallback"
+serve -> gh_err

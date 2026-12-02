@@ -1,0 +1,22 @@
+direction: down
+
+callers: {
+  branch_call: "gh pr view <branch-name>\n(look up the PR for a branch)"
+  commits_call: "gh pr view 213 --json commits"
+}
+
+parse: "ghcompat.Parse (internal/ghcompat/args.go)\naccepts only a number or PR URL;\ncommits is not in fieldShapers"
+
+callers.branch_call -> parse
+callers.commits_call -> parse
+
+served: "ghcompat.serve -> client.Change\n-> daemon GET /v1/change -> cache.Cache.Read\n-> forge.Provider (cached, budgeted)"
+parse -> served: "number target, served fields"
+
+fallback: "ghcompat.Run.fallback\nsyscall.Exec real gh"
+parse -> fallback: "unsupported target,\nunsupported field"
+
+gh_upstream: "GitHub API\nuncached, rate-limited"
+fallback -> gh_upstream
+
+bybranch_unused: "client.ByBranch -> GET /v1/changes?head=BRANCH\nexists (used by pr list --head),\nnot reachable from pr view"
