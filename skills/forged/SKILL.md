@@ -44,10 +44,15 @@ Any field not served falls back to `gh`; `files` is one.
 
 `commits` is gh's own list, oldest first and at most 100, each `{oid,
 messageHeadline, messageBody, committedDate, authoredDate,
-authors[{id, login, name, email}]}`. A `pr view` target can also be a branch
-name: the daemon serves the most recently opened PR still open on it, and
-answers `no pull requests found for branch "<branch>"` on stderr, exit 1,
-when the branch has none.
+authors[{id, login, name, email}]}`. Each PR in a commits read asks for ~100
+nodes (~1 billed GraphQL point), and on `pr list` it covers at most 50 PRs per
+response, above which the call falls back to `gh`. A `pr view` target is a
+number, a PR URL or a branch name: for a branch the daemon serves the most
+recently opened PR still open on it, and when the branch has none it prints
+`no pull requests found for branch "<branch>"` on stderr and exits 1, as `gh`
+does, without falling back — it refetches the branch list once first, so that
+negative is fresh. Only branch-shaped targets are resolved this way; a
+`_`-prefixed or non-ASCII branch name falls back to `gh`.
 
 ```fish
 forged pr view feat/login-refresh -R noamsto/prdash --json number,commits
@@ -108,9 +113,7 @@ Always falls back to `gh`:
 
 - failed-job logs (`gh run view --log-failed`), `jobs` in `run view --json`,
   `files`.
-- `pr view` with no target at all (a number, a PR URL or a branch name is
-  served; an unmatched branch prints `no pull requests found for branch
-  "<branch>"` and exits 1, as `gh` does, without falling back).
+- `pr view` with no target at all.
 - `--author` values containing `/` or `[bot]` (`app/dependabot`).
 - `gh search prs`, issue commands, anything that writes. For a cross-repo list
   of your PRs, query the daemon (no `forged` command exists):

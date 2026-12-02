@@ -91,7 +91,7 @@ start, so the first start after an upgrade begins empty. The conversation
 | Cold (unleased) | Not polled; evicted after 1h without a read |
 | Search queries | No probe; refetched every 2m while leased, subject to the quiet back-off |
 | Ref checks, runs list, run, job | Read max-age only (30s by default; `max_age=0` fetches now); no stale-while-revalidate and no terminal widening, since a rerun reopens a completed run. Not found is capped at 15s. Refetched every 25s only while a `watch` matches the entry (a completed or absent run every 2m); an unwatched entry costs nothing and is evicted after 1h without a read. Jobs are never polled |
-| Rate limit | Any 429, or a 403 with `X-RateLimit-Remaining: 0`, a numeric `Retry-After` or a secondary-limit or abuse message, pauses the provider until `Retry-After`, else `X-RateLimit-Reset` (only when remaining is 0), else 1m; reads return the error, polling stops. `forged status` shows the end time as `stats.PausedUntil`; `stats.LastRateLimit` names the call kind (`Method`), limit kind (`primary`/`secondary`) and `Resource` of the latest limit; `stats.Budget` is the GraphQL budget from GitHub's response headers, the bucket GraphQL enforces (`gh api rate_limit` can report another window); runs and jobs use REST calls from the `core` bucket, reported as `stats.RESTBudget`, and the pause is provider-wide, so a REST limit also stops GraphQL reads; `stats.ListCalls` counts list fetches by trigger (`read`, `refresh`, `poll`, `invalidate`; a fetch shared by several callers counts once, under the caller that started it). Commit lists are the costliest read: about 101 GraphQL points per PR worst case (`commits(100)` each carrying `authors(100)`), so about 505 per chunked request of 5 PRs, metered in `stats.Calls` as `Commits` |
+| Rate limit | Any 429, or a 403 with `X-RateLimit-Remaining: 0`, a numeric `Retry-After` or a secondary-limit or abuse message, pauses the provider until `Retry-After`, else `X-RateLimit-Reset` (only when remaining is 0), else 1m; reads return the error, polling stops. `forged status` shows the end time as `stats.PausedUntil`; `stats.LastRateLimit` names the call kind (`Method`), limit kind (`primary`/`secondary`) and `Resource` of the latest limit; `stats.Budget` is the GraphQL budget from GitHub's response headers, the bucket GraphQL enforces (`gh api rate_limit` can report another window); runs and jobs use REST calls from the `core` bucket, reported as `stats.RESTBudget`, and the pause is provider-wide, so a REST limit also stops GraphQL reads; `stats.ListCalls` counts list fetches by trigger (`read`, `refresh`, `poll`, `invalidate`; a fetch shared by several callers counts once, under the caller that started it). Commit lists add about 101 requested nodes per PR (`commits(100)` each carrying `authors(100)`), which GitHub bills as about 1 point per PR and about 5 per chunked request of 5 PRs, metered in `stats.Calls` as `Commits` |
 | Failed poll | Exponential backoff, up to 10m |
 
 Caveats and controls:
@@ -109,6 +109,13 @@ Caveats and controls:
   fetched, on `invalidate` of the change, of its repo, or of a by-branch list the
   daemon already holds the change in, or when it is older than the read's max-age
   (`max_age=0` always refetches). It is not polled.
+- The commits of a change are fetched only when a read asks for them, in
+  provider requests of at most 5 PRs, and cached per change stamped by its
+  `updatedAt` and head SHA. They are refetched when that stamp moves, on
+  `invalidate` of the change, of its repo, or of a by-branch list the daemon
+  already holds the change in, or when they are older than the read's max-age
+  (`max_age=0` always refetches). They are never written to the snapshot and
+  never polled.
 - `serve` flags set the lease and the hot and warm intervals; other durations are
   fixed defaults.
 
@@ -246,9 +253,17 @@ the real `gh` unchanged (it replaces the process via exec), so you can alias
 A branch-name target is resolved by the daemon's by-branch list to the most
 recently opened PR still open on the branch (the highest number, as `gh`
 serves it); closed and merged PRs there are ignored, so a branch reopened as a
-new PR is not shadowed by the old one. With no open PR on the branch the answer
-is gh's own `no pull requests found for branch "<branch>"` on stderr with exit
-1, and the call never falls back to `gh`.
+new PR is not shadowed by the old one. Only a target shaped like a branch name
+is resolved this way: it starts alphanumeric and continues with letters,
+digits, `.`, `/`, `_` and `-`, without `..`, `//`, a trailing `/` or a `.lock`
+ending; any other target, including a `_`-prefixed or non-ASCII branch name,
+falls back to `gh`. A branch that matches is read with the usual daemon
+freshness. With no open PR on the branch forged first re-reads the branch list
+with a forced fresh fetch, so that negative is not the cached answer's: it
+prints gh's own `no pull requests found for branch "<branch>"` on stderr with
+exit 1 and never falls back to `gh`, except when the fresh list is full at 100
+PRs, which cannot prove the branch has nothing open, or answers a different
+branch; either falls back.
 
 `--json` fields: `number`, `url`, `title`, `state`, `isDraft`, `headRefName`,
 `headRefOid`, `baseRefName`, `mergeable`, `mergeStateStatus`, `reviewDecision`,
