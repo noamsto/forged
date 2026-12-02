@@ -39,8 +39,20 @@ Served in `gh`'s shape, among others: `url`, `isDraft`, `headRefOid`, `baseRefNa
 `mergeStateStatus`, `autoMergeRequest`, `updatedAt`, `author`, `id`, `body`, `labels`,
 `assignees`, `mergedAt`, `closedAt`, `isCrossRepository`, `additions`, `deletions`,
 `changedFiles`, `createdAt`, `baseRefOid`, `mergeCommit` (`null` until merged),
-`latestReviews`, `reviews`, `comments`, `closingIssuesReferences`. Any field not
-served falls back to `gh`; `commits` is one.
+`latestReviews`, `reviews`, `comments`, `closingIssuesReferences`, `commits`.
+Any field not served falls back to `gh`; `files` is one.
+
+`commits` is gh's own list, oldest first and at most 100, each `{oid,
+messageHeadline, messageBody, committedDate, authoredDate,
+authors[{id, login, name, email}]}`. A `pr view` target can also be a branch
+name: the daemon serves the most recently opened PR still open on it, and
+answers `no pull requests found for branch "<branch>"` on stderr, exit 1,
+when the branch has none.
+
+```fish
+forged pr view feat/login-refresh -R noamsto/prdash --json number,commits
+forged pr view 213 -R noamsto/prdash --json commits
+```
 
 `pr list` takes `--author/-A` (a login, or `@me`), with or without `--head`:
 
@@ -94,8 +106,11 @@ without `ReadOptions.Checks`), `checks.omitted: true` means "not fetched", not
 
 Always falls back to `gh`:
 
-- `commits`, failed-job logs (`gh run view --log-failed`), `jobs` in `run view --json`.
-- `pr view` with no target or a branch-name target (use a number or PR URL).
+- failed-job logs (`gh run view --log-failed`), `jobs` in `run view --json`,
+  `files`.
+- `pr view` with no target at all (a number, a PR URL or a branch name is
+  served; an unmatched branch prints `no pull requests found for branch
+  "<branch>"` and exits 1, as `gh` does, without falling back).
 - `--author` values containing `/` or `[bot]` (`app/dependabot`).
 - `gh search prs`, issue commands, anything that writes. For a cross-repo list
   of your PRs, query the daemon (no `forged` command exists):

@@ -91,7 +91,7 @@ start, so the first start after an upgrade begins empty. The conversation
 | Cold (unleased) | Not polled; evicted after 1h without a read |
 | Search queries | No probe; refetched every 2m while leased, subject to the quiet back-off |
 | Ref checks, runs list, run, job | Read max-age only (30s by default; `max_age=0` fetches now); no stale-while-revalidate and no terminal widening, since a rerun reopens a completed run. Not found is capped at 15s. Refetched every 25s only while a `watch` matches the entry (a completed or absent run every 2m); an unwatched entry costs nothing and is evicted after 1h without a read. Jobs are never polled |
-| Rate limit | Any 429, or a 403 with `X-RateLimit-Remaining: 0`, a numeric `Retry-After` or a secondary-limit or abuse message, pauses the provider until `Retry-After`, else `X-RateLimit-Reset` (only when remaining is 0), else 1m; reads return the error, polling stops. `forged status` shows the end time as `stats.PausedUntil`; `stats.LastRateLimit` names the call kind (`Method`), limit kind (`primary`/`secondary`) and `Resource` of the latest limit; `stats.Budget` is the GraphQL budget from GitHub's response headers, the bucket GraphQL enforces (`gh api rate_limit` can report another window); runs and jobs use REST calls from the `core` bucket, reported as `stats.RESTBudget`, and the pause is provider-wide, so a REST limit also stops GraphQL reads; `stats.ListCalls` counts list fetches by trigger (`read`, `refresh`, `poll`, `invalidate`; a fetch shared by several callers counts once, under the caller that started it) |
+| Rate limit | Any 429, or a 403 with `X-RateLimit-Remaining: 0`, a numeric `Retry-After` or a secondary-limit or abuse message, pauses the provider until `Retry-After`, else `X-RateLimit-Reset` (only when remaining is 0), else 1m; reads return the error, polling stops. `forged status` shows the end time as `stats.PausedUntil`; `stats.LastRateLimit` names the call kind (`Method`), limit kind (`primary`/`secondary`) and `Resource` of the latest limit; `stats.Budget` is the GraphQL budget from GitHub's response headers, the bucket GraphQL enforces (`gh api rate_limit` can report another window); runs and jobs use REST calls from the `core` bucket, reported as `stats.RESTBudget`, and the pause is provider-wide, so a REST limit also stops GraphQL reads; `stats.ListCalls` counts list fetches by trigger (`read`, `refresh`, `poll`, `invalidate`; a fetch shared by several callers counts once, under the caller that started it). Commit lists are the costliest read: about 101 GraphQL points per PR worst case (`commits(100)` each carrying `authors(100)`), so about 505 per chunked request of 5 PRs, metered in `stats.Calls` as `Commits` |
 | Failed poll | Exponential backoff, up to 10m |
 
 Caveats and controls:
@@ -162,10 +162,19 @@ the keys `{"kind": "ref-checks", "repo", "ref"}`, `{"kind": "runs", "repo",
   flags) to each change. It is capped at 50 changes per response (400 when the
   selection is larger, so combine it with `limit`). `GET /v1/change` takes it
   too. A provider without conversations answers 501.
+- `include=commits` attaches `commits` to each change in gh's shape (`oid`,
+  `messageHeadline`, `messageBody`, `committedDate`, `authoredDate`, `authors`
+  with `id`, `login`, `name`, `email`), oldest first, silently the first 100
+  commits, gh's own cap. It is capped at the same 50 changes per response as
+  `conversation` (400 when the selection is larger, so a big
+  `pr list ... --json commits` falls back to `gh`). `GET /v1/change` takes it
+  too, `/v1/search` rejects it with 400. A provider without commits answers
+  501. An older daemon answers 400 and `forged` falls back to `gh`.
 - `include=checks` fetches the check rollup. `include` is a comma list of
-  `conversation` and `checks` (`include=conversation,checks`); any other value
-  is 400. `GET /v1/change`, `/v1/changes` and `/v1/search` take `checks`;
-  search rejects `conversation` with 400. Lists never select check rollups:
+  `conversation`, `checks` and `commits` (`include=conversation,commits`); any
+  other value is 400. `GET /v1/change` and `/v1/changes` take all three,
+  `/v1/search` takes `checks` and rejects `conversation` and `commits` with
+  400. Lists never select check rollups:
   the daemon fetches them through batched single-change reads capped at 20 per
   call. A change nobody asked checks for carries `"checks": {"omitted": true}`
   with an empty rollup, so `checks.omitted: true` means "not fetched", not
@@ -229,17 +238,31 @@ the real `gh` unchanged (it replaces the process via exec), so you can alias
 
 | Supported | Notes |
 | --- | --- |
-| `pr view <number or https://github.com/o/r/pull/N>` | `--json` with fields is required |
+| `pr view <number, https://github.com/o/r/pull/N or branch name>` | `--json` with fields is required |
 | `pr list` | open PRs by default; `--head`, `--author` (a login or `@me`), `--state open\|closed\|merged\|all`, `--limit` (default 30) |
 | `-R/--repo`, `--json`, `--jq/-q` | `-H`, `-A`, `-s`, `-L` are the short forms of `--head`, `--author`, `--state`, `--limit` |
 | `--max-age DURATION` | forged only; also `FORGED_MAX_AGE` |
+
+A branch-name target is resolved by the daemon's by-branch list to the most
+recently opened PR still open on the branch (the highest number, as `gh`
+serves it); closed and merged PRs there are ignored, so a branch reopened as a
+new PR is not shadowed by the old one. With no open PR on the branch the answer
+is gh's own `no pull requests found for branch "<branch>"` on stderr with exit
+1, and the call never falls back to `gh`.
 
 `--json` fields: `number`, `url`, `title`, `state`, `isDraft`, `headRefName`,
 `headRefOid`, `baseRefName`, `mergeable`, `mergeStateStatus`, `reviewDecision`,
 `statusCheckRollup`, `autoMergeRequest`, `updatedAt`, `author`, `id`, `labels`,
 `assignees`, `mergedAt`, `closedAt`, `isCrossRepository`, `body`, `additions`,
 `deletions`, `changedFiles`, `createdAt`, `baseRefOid`, `mergeCommit`,
-`latestReviews`, `reviews`, `comments`, `closingIssuesReferences`.
+`latestReviews`, `reviews`, `comments`, `closingIssuesReferences`, `commits`.
+
+`commits` is served in gh's shape: `oid`, `messageHeadline`, `messageBody`,
+`committedDate`, `authoredDate` and `authors` (`{id, login, name, email}`),
+oldest first, silently the first 100 commits, which is gh's own cap. It is
+fetched only for reads that ask for it; in `pr list` it works for at most 50
+PRs (the daemon answers 400 above that, so the call falls back to `gh`), and
+an older daemon answers 400 to the include, so the call falls back there too.
 
 `reviews`, `comments` and `reviewThreads` need the conversation, which the daemon
 fetches lazily only for reads that ask for these fields (see Freshness). In
@@ -280,9 +303,9 @@ Known differences from `gh` in the served fields:
 Falls back to `gh` when:
 
 - the command is not `pr view` or `pr list`, or a flag, field or target is not in
-  the table above: `commits`, `gh search prs`, issue commands, writes, `pr view` without a
-  number or URL or with a branch name, and `--author` values containing `/` or
-  `[bot]` (bots are stored as bare logins);
+  the table above: `gh search prs`, issue commands, writes, `pr view` with no
+  target, and `--author` values containing `/` or `[bot]` (bots are stored as
+  bare logins);
 - a field is served but the data is not exact: a truncated check rollup,
   `latestReviews`, closing issue list, `comments` or `reviews`, or a missing
   conversation. Forged-only fields error instead of falling back;
@@ -688,7 +711,10 @@ fetch time. `SubscribeOptions.Ref` and `RunID` select the new watch targets. `Er
 has `Checks.Omitted` true and an empty rollup (a change someone else wants
 checks for still carries them). `ReadOptions.Conversation` sets `include=conversation` on `Change`
 and `List` and fills `Change.Conversation` (review threads, comments, all
-reviews); other reads ignore it. `List` re-checks the answer: it applies `State`
+reviews); other reads ignore it. `ReadOptions.Commits` sets `include=commits`
+on `Change` and `List` and fills `Change.Commits` (oldest first, the first
+100); `ListOpen`, `ByBranch` and `Search` ignore it, and `Change` fails with
+`ErrStaleDaemon` when the answer carries none. `List` re-checks the answer: it applies `State`
 and `Limit` itself, and returns `ErrStaleDaemon` when the daemon ignored
 `Author` or `Conversation` (an older daemon), as does `Change` for
 `Conversation`. A stale daemon never yields a silently unfiltered or empty
@@ -715,7 +741,7 @@ if errors.Is(err, client.ErrStaleDaemon) {
   falls back to `gh` for other hosts.
 - `gh event listen`: the provider reports an events capability flag, but no push
   event source is implemented.
-- Forge writes and mutations (hooks run local commands only), PR files and commits,
+- Forge writes and mutations (hooks run local commands only), PR files,
   failed-job logs (`gh run view --log-failed`), `jobs` in `run view --json`,
   repo-wide run watching, remote daemons, other forges.
 
