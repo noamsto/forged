@@ -750,29 +750,30 @@ func TestIncludeValidation(t *testing.T) {
 	h.fake.SetChanges(repo, []forge.Change{change(1, "a")})
 	h.fake.SetSearch("is:open", []forge.Change{change(1, "a")})
 	for path, want := range map[string]int{
-		"/v1/changes?repo=github.com/o/r&include=conversation":              200,
-		"/v1/changes?repo=github.com/o/r&include=conversation,conversation": 200,
-		"/v1/changes?repo=github.com/o/r&include=bogus":                     400,
-		"/v1/changes?repo=github.com/o/r&include=conversation,bogus":        400,
-		"/v1/change?repo=github.com/o/r&number=1&include=conversation":      200,
-		"/v1/change?repo=github.com/o/r&number=1&include=bogus":             400,
-		"/v1/search?forge=github&q=is:open&include=conversation":            400,
-		"/v1/changes?repo=github.com/o/r&include=checks":                    200,
-		"/v1/changes?repo=github.com/o/r&include=conversation,checks":       200,
-		"/v1/changes?repo=github.com/o/r&include=checks,bogus":              400,
-		"/v1/change?repo=github.com/o/r&number=1&include=checks":            200,
-		"/v1/search?forge=github&q=is:open&include=checks":                  200,
-		"/v1/search?forge=github&q=is:open&include=checks,conversation":     400,
-		"/v1/search?forge=github&q=is:open&include=bogus":                   400,
-		"/v1/search?forge=github&q=is:open":                                 200,
-		"/v1/changes?repo=github.com/o/r&include=commits":                   200,
-		"/v1/changes?repo=github.com/o/r&include=commits,conversation":      200,
-		"/v1/changes?repo=github.com/o/r&include=commits,checks":            200,
-		"/v1/changes?repo=github.com/o/r&include=commits,bogus":             400,
-		"/v1/change?repo=github.com/o/r&number=1&include=commits":           200,
-		"/v1/change?repo=github.com/o/r&number=1&include=commits,checks":    200,
-		"/v1/search?forge=github&q=is:open&include=commits":                 400,
-		"/v1/search?forge=github&q=is:open&include=checks,commits":          400,
+		"/v1/changes?repo=github.com/o/r&include=conversation":                 200,
+		"/v1/changes?repo=github.com/o/r&include=conversation,conversation":    200,
+		"/v1/changes?repo=github.com/o/r&include=bogus":                        400,
+		"/v1/changes?repo=github.com/o/r&include=conversation,bogus":           400,
+		"/v1/change?repo=github.com/o/r&number=1&include=conversation":         200,
+		"/v1/change?repo=github.com/o/r&number=1&include=bogus":                400,
+		"/v1/search?forge=github&q=is:open&include=conversation":               400,
+		"/v1/changes?repo=github.com/o/r&include=checks":                       200,
+		"/v1/changes?repo=github.com/o/r&include=conversation,checks":          200,
+		"/v1/changes?repo=github.com/o/r&include=checks,bogus":                 400,
+		"/v1/change?repo=github.com/o/r&number=1&include=checks":               200,
+		"/v1/search?forge=github&q=is:open&include=checks":                     200,
+		"/v1/search?forge=github&q=is:open&include=checks,conversation":        400,
+		"/v1/search?forge=github&q=is:open&include=bogus":                      400,
+		"/v1/search?forge=github&q=is:open":                                    200,
+		"/v1/changes?repo=github.com/o/r&include=commits":                      200,
+		"/v1/changes?repo=github.com/o/r&include=commits,conversation":         200,
+		"/v1/changes?repo=github.com/o/r&include=commits,checks":               200,
+		"/v1/changes?repo=github.com/o/r&include=commits,bogus":                400,
+		"/v1/change?repo=github.com/o/r&number=1&include=commits":              200,
+		"/v1/change?repo=github.com/o/r&number=1&include=commits,checks":       200,
+		"/v1/change?repo=github.com/o/r&number=1&include=conversation,commits": 200,
+		"/v1/search?forge=github&q=is:open&include=commits":                    400,
+		"/v1/search?forge=github&q=is:open&include=checks,commits":             400,
 	} {
 		if got := rawGet(t, h.sock, path); got != want {
 			t.Errorf("GET %s = %d, want %d", path, got, want)
@@ -897,6 +898,25 @@ func TestIncludeCommitsOnListAndChange(t *testing.T) {
 	}
 	if one.Changes[0].Checks.Omitted {
 		t.Fatalf("checks = %+v, want served with include=commits,checks", one.Changes[0].Checks)
+	}
+
+	// Every include composes with every other: each one attaches its own field
+	// to the changes it is given, so a second include cannot drop the first.
+	h.fake.SetConversation(forge.ChangeRef{Repo: repo, Number: 1}, forge.Conversation{
+		Comments: []forge.Comment{{ID: "c1", Body: "hi"}},
+	})
+	for _, inc := range []string{"conversation,commits", "commits,conversation"} {
+		code, body = rawGetBody(t, h.sock, "/v1/change?repo=github.com/o/r&number=1&include="+inc)
+		var both listResponse
+		if err := json.Unmarshal(body, &both); err != nil || code != http.StatusOK || len(both.Changes) != 1 {
+			t.Fatalf("change include=%s = %d %s %v", inc, code, body, err)
+		}
+		if conv := both.Changes[0].Conversation; conv == nil || len(conv.Comments) != 1 || conv.Comments[0].Body != "hi" {
+			t.Fatalf("change include=%s conversation = %+v, want the conversation kept beside the commits", inc, conv)
+		}
+		if cs := both.Changes[0].Commits; len(cs) != 2 || cs[1].OID != "sha2" {
+			t.Fatalf("change include=%s commits = %+v, want the commits kept beside the conversation", inc, cs)
+		}
 	}
 }
 

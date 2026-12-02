@@ -220,41 +220,80 @@ func byAuthor(cs []forge.Change, login string) []forge.Change {
 	return out
 }
 
-// withConversations returns cs refetched with their conversation attached.
+// changeRefs is cs as a ref list, in the same order.
+func changeRefs(cs []forge.Change) []forge.ChangeRef {
+	refs := make([]forge.ChangeRef, len(cs))
+	for i, c := range cs {
+		refs[i] = forge.ChangeRef{Repo: c.Repo, Number: c.Number}
+	}
+	return refs
+}
+
+// attached reports whether got answers refs positionally, which is the promise
+// ReadConversations and ReadCommits make. The copy back is positional, so a
+// cache that answered otherwise would attach one change's data to another; that
+// is a bug to report, not data to serve.
+func attached(got []forge.Change, refs []forge.ChangeRef, what string) error {
+	if len(got) != len(refs) {
+		return fmt.Errorf("include=%s: %d changes for %d", what, len(got), len(refs))
+	}
+	for i, ref := range refs {
+		if got[i].Repo != ref.Repo || got[i].Number != ref.Number {
+			return fmt.Errorf("include=%s: %s#%d at %d, want %s#%d", what,
+				got[i].Repo, got[i].Number, i, ref.Repo, ref.Number)
+		}
+	}
+	return nil
+}
+
+// withConversations returns cs with their conversations attached. It attaches
+// rather than replaces: ReadConversations rebuilds the changes from the cache,
+// and that copy carries no other include, so returning it would silently drop
+// what an earlier include had added.
 func (s *server) withConversations(ctx context.Context, cs []forge.Change, o cache.ReadOpts) ([]forge.Change, error) {
 	if len(cs) == 0 {
 		return cs, nil
 	}
-	refs := make([]forge.ChangeRef, len(cs))
-	for i, c := range cs {
-		refs[i] = forge.ChangeRef{Repo: c.Repo, Number: c.Number}
+	refs := changeRefs(cs)
+	got, err := s.c.ReadConversations(ctx, refs, o)
+	if err != nil {
+		return nil, err
 	}
-	return s.c.ReadConversations(ctx, refs, o)
+	if err := attached(got, refs, "conversation"); err != nil {
+		return nil, err
+	}
+	for i := range cs {
+		cs[i].Conversation = got[i].Conversation
+	}
+	return cs, nil
 }
 
-// withCommits returns cs refetched with their commits attached. The attached
-// list is never nil, so the value the handler hands on tells "no commits" from
-// "not fetched"; on the wire both are omitted, since encoding/json omits an
-// empty slice under the field's omitempty, and what an omitted list means is
-// the client's and the shaper's call.
+// withCommits returns cs with their commits attached, never a nil list: the
+// attached value the handler hands on tells "no commits" from "not fetched";
+// on the wire both are omitted, since encoding/json omits an empty slice under
+// the field's omitempty, and what an omitted list means is the client's and the
+// shaper's call. Like withConversations it attaches to cs rather than returning
+// the cache's own copy, so it composes with the other includes.
 func (s *server) withCommits(ctx context.Context, cs []forge.Change, o cache.ReadOpts) ([]forge.Change, error) {
 	if len(cs) == 0 {
 		return cs, nil
 	}
-	refs := make([]forge.ChangeRef, len(cs))
-	for i, c := range cs {
-		refs[i] = forge.ChangeRef{Repo: c.Repo, Number: c.Number}
-	}
-	out, err := s.c.ReadCommits(ctx, refs, o)
+	refs := changeRefs(cs)
+	got, err := s.c.ReadCommits(ctx, refs, o)
 	if err != nil {
 		return nil, err
 	}
-	for i := range out {
-		if out[i].Commits == nil {
-			out[i].Commits = []forge.Commit{}
-		}
+	if err := attached(got, refs, "commits"); err != nil {
+		return nil, err
 	}
-	return out, nil
+	for i := range cs {
+		if got[i].Commits == nil {
+			cs[i].Commits = []forge.Commit{}
+			continue
+		}
+		cs[i].Commits = got[i].Commits
+	}
+	return cs, nil
 }
 
 func (s *server) change(w http.ResponseWriter, r *http.Request) {

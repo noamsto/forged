@@ -18,9 +18,17 @@ const (
 	// above a metadata selection and the chunk stays small.
 	commitsChunk = 5
 
-	// commitsFields is gh's own commits selection, byte for byte (cli/cli
-	// api/query_builder.go), so forged's answer is gh's answer: oldest first,
-	// silently capped at 100 commits and 100 authors each.
+	// commitsFields is the commits selection gh itself sends (cli/cli
+	// api/query_builder.go), so forged's answer is gh's answer. gh's own literal,
+	// for the record:
+	//
+	//	commits(first: 100){nodes{commit{oid messageHeadline messageBody committedDate authoredDate authors(first: 100){nodes{name email user{id login}}}}}}
+	//
+	// forged sends the same fields, with GraphQL-insignificant whitespace
+	// dropped. The 100 is GitHub's cap, written into the query: forged adds no
+	// cap, no truncation flag and no reordering of its own, so whatever GitHub
+	// answers arrives whole and in its order
+	// (TestCommitsServesEveryNodeTheResponseCarries).
 	commitsFields = `commits(first:100){nodes{commit{oid messageHeadline messageBody committedDate authoredDate authors(first:100){nodes{name email user{id login}}}}}}`
 )
 

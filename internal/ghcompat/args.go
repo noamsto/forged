@@ -160,7 +160,13 @@ func parseViewTarget(req *Request, positional []string) *Fallback {
 		return fallbackf("pr view needs exactly one number, URL or branch")
 	}
 	target := positional[0]
-	if n, err := strconv.Atoi(target); err == nil && n > 0 {
+	if n, err := strconv.Atoi(target); err == nil {
+		// A number-shaped argument is gh's call even when it is not a number gh
+		// would accept: gh rejects 0 and below, so forged hands it over rather
+		// than reading it as a branch and answering with its own words.
+		if n <= 0 {
+			return fallbackf("unsupported pr view target %q", target)
+		}
 		req.Number = n
 		return nil
 	}

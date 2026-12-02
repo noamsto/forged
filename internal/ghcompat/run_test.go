@@ -2,6 +2,7 @@ package ghcompat
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net"
@@ -50,6 +51,7 @@ type runEnv struct {
 	extra   []string
 	path    string
 	dir     string
+	cache   *cache.Cache
 }
 
 func newRunEnv(t *testing.T) *runEnv {
@@ -119,10 +121,19 @@ func (e *runEnv) stubArgv(t *testing.T) ([]string, bool) {
 func (e *runEnv) serve(t *testing.T) *forgetest.Fake {
 	t.Helper()
 	fake := forgetest.New()
+	e.serveWith(t, fake)
+	return fake
+}
+
+// serveWith runs the daemon over p, for the tests that skew one provider
+// method, and keeps the daemon's cache reachable for the ones that read it.
+func (e *runEnv) serveWith(t *testing.T, p forge.Provider) *cache.Cache {
+	t.Helper()
 	o := cache.DefaultOptions()
 	o.Clock = clock.NewFake(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC))
 	o.BatchWindow = 0
-	c := cache.New(map[string]forge.Provider{"github/github.com": fake}, o)
+	c := cache.New(map[string]forge.Provider{"github/github.com": p}, o)
+	e.cache = c
 	ln, err := net.Listen("unix", e.sock)
 	if err != nil {
 		t.Fatal(err)
@@ -130,7 +141,7 @@ func (e *runEnv) serve(t *testing.T) *forgetest.Fake {
 	srv := &http.Server{Handler: server.New(c, "v-test")}
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() { _ = srv.Close() })
-	return fake
+	return c
 }
 
 func (e *runEnv) wantFallback(t *testing.T, code int, stdout string, args []string) {
@@ -301,6 +312,101 @@ func TestRunViewBranchNameServesMostRecentOpen(t *testing.T) {
 	}
 	if _, called := e.stubArgv(t); called {
 		t.Error("stub gh was called")
+	}
+}
+
+// TestRunViewBranchServesAPROpenedAfterTheCachedList: a cached list is only
+// as young as its fetch, so "nothing open here" is not yet an answer. Forged
+// reads once more with a forced fresh fetch, and gh's no-match words are
+// reserved for a branch a fresh read came back empty on.
+func TestRunViewBranchServesAPROpenedAfterTheCachedList(t *testing.T) {
+	e := newRunEnv(t)
+	closed := branchPR(213, forge.StateClosed, "feat/x")
+	fake := e.serve(t)
+	fake.SetChanges(closed.Repo, []forge.Change{closed})
+
+	// Prime the daemon's by-branch cache while the branch has nothing open.
+	if _, err := e.cache.Read(context.Background(), forge.ByBranch(closed.Repo, "feat/x"), cache.ReadOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if n := fake.Calls("ByBranch"); n != 1 {
+		t.Fatalf("ByBranch calls = %d, want the one priming read", n)
+	}
+	fake.SetChanges(closed.Repo, []forge.Change{closed, branchPR(214, forge.StateOpen, "feat/x")})
+
+	code, stdout, stderr := e.run(t, "pr", "view", "feat/x", "-R", "noamsto/prdash", "--json", "number,state")
+	if code != 0 {
+		t.Fatalf("exit = %d, stderr: %s", code, stderr)
+	}
+	if want := `{"number":214,"state":"OPEN"}` + "\n"; stdout != want {
+		t.Errorf("stdout = %s, want %s", stdout, want)
+	}
+	// Two by-branch reads, one provider call between them: the first answer came
+	// from the cache, which is what made the second one necessary.
+	if n := fake.Calls("ByBranch"); n != 2 {
+		t.Errorf("ByBranch calls = %d, want 2: the cached read, then one forced fresh", n)
+	}
+	if _, called := e.stubArgv(t); called {
+		t.Error("stub gh was called")
+	}
+}
+
+// TestRunViewBranchFullListFallsBack: a by-branch list at the provider's cap
+// says "these 100", not "these are all", so it cannot prove the branch has no
+// open PR. Forged hands gh the question instead of answering it.
+func TestRunViewBranchFullListFallsBack(t *testing.T) {
+	// internal/github/lists.go byBranchSize: the provider's own bound on a
+	// by-branch list, pinned here rather than read from ghcompat's copy.
+	const fullByBranchList = 100
+	e := newRunEnv(t)
+	cs := make([]forge.Change, 0, fullByBranchList)
+	for n := range fullByBranchList {
+		cs = append(cs, branchPR(n+1, forge.StateClosed, "feat/x"))
+	}
+	fake := e.serve(t)
+	fake.SetChanges(cs[0].Repo, cs)
+
+	args := []string{"pr", "view", "feat/x", "-R", "noamsto/prdash", "--json", "number"}
+	code, stdout, stderr := e.run(t, args...)
+	e.wantFallback(t, code, stdout, args)
+	if strings.Contains(stderr, "no pull requests found") {
+		t.Errorf("stderr = %q, want no no-match answer from a list that cannot prove one", stderr)
+	}
+	if n := fake.Calls("ByBranch"); n < 2 {
+		t.Errorf("ByBranch calls = %d, want the first read and the forced fresh one", n)
+	}
+}
+
+// offBranchByBranch answers a by-branch read with one more change than the
+// branch asked for, the way a daemon whose list is stale or keyed wrong does.
+// Nothing it reports about the branch is trustworthy, so forged neither serves
+// it nor answers from it.
+type offBranchByBranch struct {
+	*forgetest.Fake
+	off forge.Change
+}
+
+func (f offBranchByBranch) ByBranch(ctx context.Context, r forge.RepoRef, branch string) ([]forge.Change, error) {
+	cs, err := f.Fake.ByBranch(ctx, r, branch)
+	if err != nil {
+		return nil, err
+	}
+	return append(cs, f.off), nil
+}
+
+func TestRunViewBranchOffBranchAnswerFallsBack(t *testing.T) {
+	e := newRunEnv(t)
+	c := branchPR(213, forge.StateOpen, "feat/x")
+	foreign := branchPR(214, forge.StateOpen, "feat/other")
+	fake := forgetest.New()
+	fake.SetChanges(c.Repo, []forge.Change{c, foreign})
+	e.serveWith(t, offBranchByBranch{Fake: fake, off: foreign})
+
+	args := []string{"pr", "view", "feat/x", "-R", "noamsto/prdash", "--json", "number"}
+	code, stdout, stderr := e.run(t, args...)
+	e.wantFallback(t, code, stdout, args)
+	if strings.Contains(stderr, "no pull requests found") {
+		t.Errorf("stderr = %q, want no no-match answer from an untrustworthy list", stderr)
 	}
 }
 

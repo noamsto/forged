@@ -140,6 +140,46 @@ func TestCommitsAuthorWithoutUser(t *testing.T) {
 	}
 }
 
+// TestCommitsServesEveryNodeTheResponseCarries pins where the 100-commit bound
+// lives: it is GitHub's `first: 100`, written into the query, not a limit
+// forged applies. A response carrying more nodes than that — a fixture can, a
+// live query cannot — maps through whole and in GitHub's order, so forged
+// drops nothing, reorders nothing and needs no truncation flag.
+func TestCommitsServesEveryNodeTheResponseCarries(t *testing.T) {
+	const nodes = 101
+	var b strings.Builder
+	b.WriteString(`{"data":{"r0":{"pr7":{"commits":{"nodes":[`)
+	for i := range nodes {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		fmt.Fprintf(&b, `{"commit":{"oid":"%040d","messageHeadline":"commit %d","messageBody":"",`+
+			`"committedDate":"2024-05-01T10:00:00Z","authoredDate":"2024-04-30T22:15:00Z",`+
+			`"authors":{"nodes":[{"name":"Ada Lovelace","email":"ada@example.com","user":{"id":"U1","login":"ada"}}]}}}`, i, i)
+	}
+	b.WriteString(`]}}}}}`)
+
+	p, fake := newProvider(t, func(w http.ResponseWriter, _ gqlRequest, _ int) { _, _ = w.Write([]byte(b.String())) })
+	ref := forge.ChangeRef{Repo: alpha, Number: 7}
+
+	got, err := p.Commits(context.Background(), []forge.ChangeRef{ref})
+	if err != nil || got[ref].Err != nil {
+		t.Fatalf("err = %v, ref err = %v", err, got[ref].Err)
+	}
+	// The bound is in the query, and the query is the one gh sends.
+	if posts := fake.posts(); len(posts) != 1 || !strings.Contains(posts[0].Query, commitsFields) {
+		t.Fatalf("posts = %+v, want one request selecting %s", posts, commitsFields)
+	}
+	if commits := got[ref].Commits; len(commits) != nodes {
+		t.Fatalf("commits = %d, want all %d nodes the response carried", len(commits), nodes)
+	}
+	for i, c := range got[ref].Commits {
+		if want := fmt.Sprintf("%040d", i); c.OID != want {
+			t.Fatalf("commit %d = %s, want %s: the response order is gh's order", i, c.OID, want)
+		}
+	}
+}
+
 func TestCommitsChunksAtFive(t *testing.T) {
 	p, fake := newProvider(t, emptyCommitsResponse)
 	var refs []forge.ChangeRef

@@ -75,18 +75,31 @@ func TestReadCommitsServesFreshWithoutProviderCalls(t *testing.T) {
 }
 
 func TestReadCommitsRefetchesWhenHeadMoves(t *testing.T) {
-	c, _, fake := newTestCache(t)
-	fake.SetChanges(repoA, []forge.Change{commitChange(1, "a", commitsT0)})
-	scriptCommits(fake, 1, "old")
-	mustReadCommits(t, c, maxAge(time.Hour), commitRef(1))
+	tests := []struct {
+		name  string
+		moved forge.Change
+	}{
+		{"new head", commitChange(1, "b", commitsT0)},
+		// A newer updatedAt alone is a moved change too: GitHub pushes a
+		// rebase's new head with it, and a comment does not bump it.
+		{"updatedAt bump", commitChange(1, "a", commitsT0.Add(time.Minute))},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, _, fake := newTestCache(t)
+			fake.SetChanges(repoA, []forge.Change{commitChange(1, "a", commitsT0)})
+			scriptCommits(fake, 1, "old")
+			mustReadCommits(t, c, maxAge(time.Hour), commitRef(1))
 
-	fake.SetChanges(repoA, []forge.Change{commitChange(1, "b", commitsT0)})
-	mustRead(t, c, forge.ChangeKey(repoA, 1), maxAge(0))
-	want := scriptCommits(fake, 1, "new")
+			fake.SetChanges(repoA, []forge.Change{tt.moved})
+			mustRead(t, c, forge.ChangeKey(repoA, 1), maxAge(0))
+			want := scriptCommits(fake, 1, "new")
 
-	got := mustReadCommits(t, c, maxAge(time.Hour), commitRef(1))
-	wantCalls(t, fake, "Commits", 2)
-	wantCommits(t, got[0].Commits, want)
+			got := mustReadCommits(t, c, maxAge(time.Hour), commitRef(1))
+			wantCalls(t, fake, "Commits", 2)
+			wantCommits(t, got[0].Commits, want)
+		})
+	}
 }
 
 func TestReadCommitsRefetchesAfterInvalidate(t *testing.T) {
@@ -137,4 +150,120 @@ func TestReadCommitsUnsupportedProvider(t *testing.T) {
 		t.Fatalf("err = %v, want ErrUnsupported", err)
 	}
 	wantCalls(t, fake, "GetMany", 0)
+}
+
+func TestReadCommitsRefetchesWhenOlderThanMaxAge(t *testing.T) {
+	c, clk, fake := newTestCache(t)
+	fake.SetChanges(repoA, []forge.Change{commitChange(1, "a", commitsT0)})
+	scriptCommits(fake, 1, "oid")
+
+	mustReadCommits(t, c, maxAge(time.Minute), commitRef(1))
+	clk.Advance(30 * time.Second)
+	mustReadCommits(t, c, maxAge(time.Minute), commitRef(1))
+	wantCalls(t, fake, "Commits", 1)
+
+	clk.Advance(31 * time.Second)
+	mustReadCommits(t, c, maxAge(time.Minute), commitRef(1))
+	wantCalls(t, fake, "Commits", 2)
+
+	mustReadCommits(t, c, maxAge(0), commitRef(1))
+	wantCalls(t, fake, "Commits", 3)
+}
+
+// gatedCommits blocks Commits until release is closed.
+type gatedCommits struct {
+	*forgetest.Fake
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (g *gatedCommits) Commits(ctx context.Context, refs []forge.ChangeRef) (map[forge.ChangeRef]forge.CommitsResult, error) {
+	g.entered <- struct{}{}
+	<-g.release
+	return g.Fake.Commits(ctx, refs)
+}
+
+func TestReadCommitsFetchStartedBeforeChangeMovedIsNotFresh(t *testing.T) {
+	tests := []struct {
+		name   string
+		moved  forge.Change
+		moveTo func(*testing.T, *Cache)
+	}{
+		{"new head", commitChange(1, "b", commitsT0), func(t *testing.T, c *Cache) {
+			mustRead(t, c, forge.ChangeKey(repoA, 1), maxAge(0))
+		}},
+		{"updatedAt bump", commitChange(1, "a", commitsT0.Add(time.Minute)), func(t *testing.T, c *Cache) {
+			mustRead(t, c, forge.ChangeKey(repoA, 1), maxAge(0))
+		}},
+		{"invalidate", commitChange(1, "a", commitsT0), func(t *testing.T, c *Cache) {
+			mustInvalidate(t, c, forge.ChangeKey(repoA, 1))
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, clk, fake := newTestCache(t)
+			g := &gatedCommits{Fake: fake, entered: make(chan struct{}, 8), release: make(chan struct{})}
+			c := New(map[string]forge.Provider{provKey: g}, func() Options {
+				o := DefaultOptions()
+				o.Clock, o.BatchWindow = clk, 0
+				return o
+			}())
+			fake.SetChanges(repoA, []forge.Change{commitChange(1, "a", commitsT0)})
+			scriptCommits(fake, 1, "oid")
+
+			done := make(chan error, 1)
+			go func() {
+				_, err := c.ReadCommits(context.Background(), []forge.ChangeRef{commitRef(1)}, maxAge(time.Hour))
+				done <- err
+			}()
+			<-g.entered
+			fake.SetChanges(repoA, []forge.Change{tt.moved})
+			tt.moveTo(t, c)
+			close(g.release)
+			if err := <-done; err != nil {
+				t.Fatalf("ReadCommits: %v", err)
+			}
+
+			mustReadCommits(t, c, maxAge(time.Hour), commitRef(1))
+			wantCalls(t, fake, "Commits", 2)
+			mustReadCommits(t, c, maxAge(time.Hour), commitRef(1))
+			wantCalls(t, fake, "Commits", 2)
+		})
+	}
+}
+
+func TestReadCommitsFailureIsNotCachedAndReturned(t *testing.T) {
+	c, _, fake := newTestCache(t)
+	fake.SetChanges(repoA, []forge.Change{commitChange(1, "a", commitsT0)})
+	scriptCommits(fake, 1, "old")
+	mustReadCommits(t, c, maxAge(time.Hour), commitRef(1))
+	mustInvalidate(t, c, forge.ChangeKey(repoA, 1))
+
+	boom := errors.New("boom")
+	fake.SetError("Commits", boom)
+	if _, err := c.ReadCommits(context.Background(), []forge.ChangeRef{commitRef(1)}, maxAge(time.Hour)); !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want boom", err)
+	}
+
+	fake.SetError("Commits", nil)
+	want := scriptCommits(fake, 1, "new")
+	got := mustReadCommits(t, c, maxAge(time.Hour), commitRef(1))
+	wantCalls(t, fake, "Commits", 3)
+	wantCommits(t, got[0].Commits, want)
+}
+
+func TestReadCommitsRateLimitPausesProvider(t *testing.T) {
+	c, clk, fake := newTestCache(t)
+	fake.SetChanges(repoA, []forge.Change{commitChange(1, "a", commitsT0)})
+	mustRead(t, c, forge.ChangeKey(repoA, 1), ReadOpts{})
+	fake.SetError("Commits", &forge.RateLimitError{RetryAfter: clk.Now().Add(time.Minute)})
+
+	for range 2 {
+		_, err := c.ReadCommits(context.Background(), []forge.ChangeRef{commitRef(1)}, maxAge(time.Hour))
+		var rl *forge.RateLimitError
+		if !errors.As(err, &rl) {
+			t.Fatalf("err = %v, want RateLimitError", err)
+		}
+	}
+	wantCalls(t, fake, "Commits", 1)
 }

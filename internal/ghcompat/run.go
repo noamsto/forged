@@ -103,10 +103,19 @@ func (e *branchNotFound) Error() string {
 	return fmt.Sprintf("no pull requests found for branch %q", e.branch)
 }
 
+// byBranchCap is the provider's own bound on a by-branch list
+// (internal/github/lists.go byBranchSize): the daemon can only ever report
+// that many changes for a branch, so a list of that length says "these 100"
+// and not "these are all".
+const byBranchCap = 100
+
 // resolveBranch turns a branch-name target into the number to serve. The
 // highest open number wins: numbers only grow, so that is the most recently
 // opened PR on the branch, which is what gh serves; closed and merged ones are
 // ignored, so a branch reopened as a new PR is not shadowed by the old one.
+// Only a fresh read may answer that the branch has nothing open: the first one
+// is served from the daemon's cache, and a PR opened since that fetch is exactly
+// the case gh would find.
 func resolveBranch(ctx context.Context, c *client.Client, repo forge.RepoRef, branch string, opts client.ReadOptions) (int, error) {
 	// A light read: only the numbers matter here, and the change read below
 	// fetches whatever fields the request asked for.
@@ -114,14 +123,38 @@ func resolveBranch(ctx context.Context, c *client.Client, repo forge.RepoRef, br
 	if err != nil {
 		return 0, err
 	}
+	n, err := openOnBranch(changes, branch)
+	if err != nil || n > 0 {
+		return n, err
+	}
+	zero := time.Duration(0)
+	fresh, err := c.ByBranch(ctx, repo, branch, client.ReadOptions{MaxAge: &zero})
+	if err != nil {
+		return 0, err
+	}
+	n, err = openOnBranch(fresh, branch)
+	if err != nil || n > 0 {
+		return n, err
+	}
+	if len(fresh) >= byBranchCap {
+		return 0, fmt.Errorf("branch %q: the by-branch list is full at %d changes, which cannot prove there is no open PR", branch, byBranchCap)
+	}
+	return 0, &branchNotFound{branch: branch}
+}
+
+// openOnBranch picks the highest open change on branch, or 0 when the list
+// holds none. A change whose head is not branch means the daemon did not apply
+// the lookup it was asked for, so the list is not the branch's and nothing read
+// off it is trustworthy — least of all an absence.
+func openOnBranch(changes []forge.Change, branch string) (int, error) {
 	found := 0
 	for _, ch := range changes {
+		if ch.Head.Ref != branch {
+			return 0, fmt.Errorf("daemon listed %s#%d from branch %q for %q", ch.Repo, ch.Number, ch.Head.Ref, branch)
+		}
 		if ch.IsOpen() && ch.Number > found {
 			found = ch.Number
 		}
-	}
-	if found == 0 {
-		return 0, &branchNotFound{branch: branch}
 	}
 	return found, nil
 }
