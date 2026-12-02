@@ -12,11 +12,11 @@ import (
 	"github.com/noamsto/forged/internal/jsondiff"
 )
 
-// knownDiffs are the paths where ghcompat knowingly differs from the recorded
-// gh output, each with its reason. The fixtures are public PR cli/cli#14815,
-// recorded once as `gh pr view --json ...` and as the provider's own GraphQL
-// queries.
-var knownDiffs = map[string]string{
+// knownConversationDiffs are the paths where ghcompat knowingly differs from
+// the recorded gh conversation output, each with its reason. The fixtures are
+// public PR cli/cli#14815, recorded once as `gh pr view --json ...` and as the
+// provider's own GraphQL queries.
+var knownConversationDiffs = map[string]string{
 	// The read model does not carry these, so they are omitted rather than
 	// invented.
 	"$.latestReviews[].includesCreatedEdit": "not in the read model",
@@ -32,6 +32,34 @@ var knownDiffs = map[string]string{
 	// strings; forged serves the real values it fetches.
 	"$.latestReviews[].id":         "gh reports an empty id",
 	"$.latestReviews[].commit.oid": "gh reports an empty oid",
+}
+
+// knownCommitsDiffs are the paths where ghcompat knowingly differs from gh's
+// recorded commits output. There are none: gh's own query is the same
+// commits(first:100)/authors(first:100) selection forged sends, so anything
+// that ever differs has to be explained here before it can ship.
+var knownCommitsDiffs = map[string]string{}
+
+// diffGhReference compares forged's shaped output against gh's recorded one,
+// both ways: every difference outside known fails, and every known path that
+// no longer differs fails too, so a map cannot quietly go stale. known is
+// per-fixture on purpose: a commits-only Shape must not be measured against
+// the conversation fixture's paths.
+func diffGhReference(t *testing.T, got, want any, known map[string]string) {
+	t.Helper()
+	seen := map[string]bool{}
+	for _, m := range jsondiff.Diff("$", got, want) {
+		if _, ok := known[m.Path]; !ok {
+			t.Errorf("%s: %s", m.Path, m.Msg)
+			continue
+		}
+		seen[m.Path] = true
+	}
+	for p := range known {
+		if !seen[p] {
+			t.Errorf("known diff %s no longer differs; drop it from the known diffs", p)
+		}
+	}
 }
 
 func TestShapeMatchesGhConversationReference(t *testing.T) {
@@ -61,19 +89,41 @@ func TestShapeMatchesGhConversationReference(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	seen := map[string]bool{}
-	for _, m := range jsondiff.Diff("$", got, want) {
-		if _, ok := knownDiffs[m.Path]; !ok {
-			t.Errorf("%s: %s", m.Path, m.Msg)
-			continue
-		}
-		seen[m.Path] = true
+	diffGhReference(t, got, want, knownConversationDiffs)
+}
+
+// TestShapeMatchesGhCommitsReference is the gh-parity oracle for the commits
+// wire type: the hand-written GraphQL response for gh's own
+// commits(first:100) selection maps through the provider's commits mapping and
+// out through ghcompat.Shape, and has to land on gh's recorded
+// `gh pr view 14815 -R cli/cli --json commits` byte-for-byte. The golden in
+// ghcompat only pins forged to itself; this pins it to gh.
+func TestShapeMatchesGhCommitsReference(t *testing.T) {
+	var wire struct {
+		Data struct {
+			R0 struct {
+				PR wireCommits `json:"pr14815"`
+			} `json:"r0"`
+		} `json:"data"`
 	}
-	for p := range knownDiffs {
-		if !seen[p] {
-			t.Errorf("known diff %s no longer differs; drop it from knownDiffs", p)
-		}
+	readJSON(t, filepath.Join("testdata", "wire_cli_14815_commits.json"), &wire)
+	var want map[string]any
+	readJSON(t, filepath.Join("..", "ghcompat", "testdata", "gh_reference_commits.json"), &want)
+
+	change := forge.Change{
+		Number:  14815,
+		Commits: mapCommits(wire.Data.R0.PR),
 	}
+	b, err := json.Marshal(ghcompat.Shape(change, []string{"commits"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got any
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatal(err)
+	}
+
+	diffGhReference(t, got, want, knownCommitsDiffs)
 }
 
 func readJSON(t *testing.T, path string, v any) {

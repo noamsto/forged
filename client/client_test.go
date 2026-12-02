@@ -478,6 +478,79 @@ func TestChecksRequestParams(t *testing.T) {
 	}
 }
 
+func TestCommitsRequestParams(t *testing.T) {
+	var got captured
+	sock := serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got.mu.Lock()
+		got.path, got.query = r.URL.Path, r.URL.Query()
+		got.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"changes": []forge.Change{{Number: 7, Commits: []forge.Commit{{OID: "sha1"}, {OID: "sha2"}}}},
+			"author":  "me",
+		})
+	}))
+	cl := client.New(sock)
+	ctx := context.Background()
+	commits := client.ReadOptions{Commits: true}
+	both := client.ReadOptions{Commits: true, Checks: true}
+
+	for _, tc := range []struct {
+		name string
+		call func() error
+		want string
+	}{
+		{"list", func() error { _, err := cl.List(ctx, repo, client.ListQuery{Head: "b"}, commits); return err }, "commits"},
+		{"list checks", func() error { _, err := cl.List(ctx, repo, client.ListQuery{Head: "b"}, both); return err }, "checks,commits"},
+		{"change", func() error { _, err := cl.Change(ctx, repo, 7, commits); return err }, "commits"},
+		{"change checks", func() error { _, err := cl.Change(ctx, repo, 7, both); return err }, "checks,commits"},
+		// The routes built on list never ask for commits, so they send no include
+		// at all: their callers read the list without them.
+		{"search", func() error { _, err := cl.Search(ctx, "github.com", "q", 0, commits); return err }, ""},
+		{"list open", func() error { _, err := cl.ListOpen(ctx, repo, commits); return err }, ""},
+		{"by branch", func() error { _, err := cl.ByBranch(ctx, repo, "b", commits); return err }, ""},
+	} {
+		if err := tc.call(); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if _, q := got.get(); q.Get("include") != tc.want {
+			t.Errorf("%s: include = %q, want %q", tc.name, q.Get("include"), tc.want)
+		}
+	}
+
+	one, err := cl.Change(ctx, repo, 7, commits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(one.Commits) != 2 || one.Commits[0].OID != "sha1" || one.Commits[1].OID != "sha2" {
+		t.Fatalf("Change commits = %+v", one.Commits)
+	}
+}
+
+func TestCommitsGuardIsOnChangeOnly(t *testing.T) {
+	ctx := context.Background()
+	cl := oldDaemon(t, []forge.Change{chg(1, forge.StateOpen, "alice")})
+
+	if _, err := cl.Change(ctx, repo, 1, client.ReadOptions{Commits: true}); !errors.Is(err, client.ErrStaleDaemon) {
+		t.Errorf("Change without commits: err = %v, want ErrStaleDaemon", err)
+	}
+	// No commits guard on the list side: ghcompat's servable is the oracle there.
+	got, err := cl.List(ctx, repo, client.ListQuery{}, client.ReadOptions{Commits: true})
+	if err != nil || !slices.Equal(numbers(got), []int{1}) {
+		t.Errorf("List without commits = %v, %v, want change 1 and no error", numbers(got), err)
+	}
+}
+
+func TestCommitsEmptyListIsNotStale(t *testing.T) {
+	c := chg(1, forge.StateOpen, "alice")
+	c.Commits = []forge.Commit{}
+	cl := oldDaemon(t, []forge.Change{c})
+
+	got, err := cl.Change(context.Background(), repo, 1, client.ReadOptions{Commits: true})
+	if err != nil || got.Commits == nil || len(got.Commits) != 0 {
+		t.Errorf("Change = %#v, %v, want an empty non-nil commits list and no error", got.Commits, err)
+	}
+}
+
 func actionsHandler(got *captured, body any) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got.mu.Lock()

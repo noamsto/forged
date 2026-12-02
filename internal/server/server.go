@@ -58,6 +58,9 @@ const (
 	// maxConversationChanges bounds include=conversation: it costs one
 	// conversation fetch per change.
 	maxConversationChanges = 50
+	// maxCommitsChanges bounds include=commits: it costs one commits fetch per
+	// change, like conversation.
+	maxCommitsChanges = 50
 )
 
 type badRequest struct{ error }
@@ -110,9 +113,10 @@ func parseListQuery(q url.Values) (listQuery, error) {
 	return lq, err
 }
 
-type include struct{ conversation, checks bool }
+type include struct{ conversation, checks, commits bool }
 
-// includeParam parses include, a comma list of "conversation" and "checks".
+// includeParam parses include, a comma list of "conversation", "checks" and
+// "commits".
 func includeParam(q url.Values) (include, error) {
 	var inc include
 	v := q.Get("include")
@@ -125,6 +129,8 @@ func includeParam(q url.Values) (include, error) {
 			inc.conversation = true
 		case "checks":
 			inc.checks = true
+		case "commits":
+			inc.commits = true
 		default:
 			return include{}, badf("invalid include %q", part)
 		}
@@ -183,6 +189,16 @@ func (s *server) changes(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if lq.commits {
+		if len(changes) > maxCommitsChanges {
+			writeError(w, badf("too many changes for include=commits: %d, at most %d", len(changes), maxCommitsChanges))
+			return
+		}
+		if changes, err = s.withCommits(r.Context(), changes, opts); err != nil {
+			writeError(w, err)
+			return
+		}
+	}
 	out.Changes = nonNil(changes)
 	writeJSON(w, http.StatusOK, out)
 }
@@ -204,16 +220,79 @@ func byAuthor(cs []forge.Change, login string) []forge.Change {
 	return out
 }
 
-// withConversations returns cs refetched with their conversation attached.
-func (s *server) withConversations(ctx context.Context, cs []forge.Change, o cache.ReadOpts) ([]forge.Change, error) {
-	if len(cs) == 0 {
-		return cs, nil
-	}
+// changeRefs is cs as a ref list, in the same order.
+func changeRefs(cs []forge.Change) []forge.ChangeRef {
 	refs := make([]forge.ChangeRef, len(cs))
 	for i, c := range cs {
 		refs[i] = forge.ChangeRef{Repo: c.Repo, Number: c.Number}
 	}
-	return s.c.ReadConversations(ctx, refs, o)
+	return refs
+}
+
+// attached reports whether got answers refs positionally, which is the promise
+// ReadConversations and ReadCommits make. The copy back is positional, so a
+// cache that answered otherwise would attach one change's data to another; that
+// is a bug to report, not data to serve.
+func attached(got []forge.Change, refs []forge.ChangeRef, what string) error {
+	if len(got) != len(refs) {
+		return fmt.Errorf("include=%s: %d changes for %d", what, len(got), len(refs))
+	}
+	for i, ref := range refs {
+		if got[i].Repo != ref.Repo || got[i].Number != ref.Number {
+			return fmt.Errorf("include=%s: %s#%d at %d, want %s#%d", what,
+				got[i].Repo, got[i].Number, i, ref.Repo, ref.Number)
+		}
+	}
+	return nil
+}
+
+// withConversations returns cs with their conversations attached. It attaches
+// rather than replaces: ReadConversations rebuilds the changes from the cache,
+// and that copy carries no other include, so returning it would silently drop
+// what an earlier include had added.
+func (s *server) withConversations(ctx context.Context, cs []forge.Change, o cache.ReadOpts) ([]forge.Change, error) {
+	if len(cs) == 0 {
+		return cs, nil
+	}
+	refs := changeRefs(cs)
+	got, err := s.c.ReadConversations(ctx, refs, o)
+	if err != nil {
+		return nil, err
+	}
+	if err := attached(got, refs, "conversation"); err != nil {
+		return nil, err
+	}
+	for i := range cs {
+		cs[i].Conversation = got[i].Conversation
+	}
+	return cs, nil
+}
+
+// withCommits returns cs with their commits attached, never a nil list: the
+// attached value the handler hands on tells "no commits" from "not fetched":
+// an empty list goes out as [] (omitzero drops only nil), while an omitted one
+// means a daemon that predates include=commits. Like withConversations it attaches to cs rather than returning
+// the cache's own copy, so it composes with the other includes.
+func (s *server) withCommits(ctx context.Context, cs []forge.Change, o cache.ReadOpts) ([]forge.Change, error) {
+	if len(cs) == 0 {
+		return cs, nil
+	}
+	refs := changeRefs(cs)
+	got, err := s.c.ReadCommits(ctx, refs, o)
+	if err != nil {
+		return nil, err
+	}
+	if err := attached(got, refs, "commits"); err != nil {
+		return nil, err
+	}
+	for i := range cs {
+		if got[i].Commits == nil {
+			cs[i].Commits = []forge.Commit{}
+			continue
+		}
+		cs[i].Commits = got[i].Commits
+	}
+	return cs, nil
 }
 
 func (s *server) change(w http.ResponseWriter, r *http.Request) {
@@ -256,6 +335,10 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 		writeError(w, badf("include=conversation is not supported on search"))
 		return
 	}
+	if inc.commits {
+		writeError(w, badf("include=commits is not supported on search"))
+		return
+	}
 	limit := defaultSearchLimit
 	if v := q.Get("limit"); v != "" {
 		if limit, err = strconv.Atoi(v); err != nil || !validLimit(limit) {
@@ -281,6 +364,12 @@ func (s *server) read(w http.ResponseWriter, r *http.Request, k forge.Key, inc i
 	changes := res.Changes
 	if inc.conversation {
 		if changes, err = s.withConversations(r.Context(), changes, opts); err != nil {
+			writeError(w, err)
+			return
+		}
+	}
+	if inc.commits {
+		if changes, err = s.withCommits(r.Context(), changes, opts); err != nil {
 			writeError(w, err)
 			return
 		}

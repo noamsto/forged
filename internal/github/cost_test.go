@@ -92,6 +92,9 @@ func TestGraphQLCostMatchesGitHub(t *testing.T) {
 		{"GetMany 20 refs changeFields", getMany(changeFields, 20), 1},
 		{"GetMany 50 refs lightFields", getMany(lightFields, 50), 2},
 		{"GetMany 1 ref lightFields", getMany(lightFields, 1), 1},
+		// A commits chunk is the expensive one: each of its 5 selections carries
+		// commits(100) x authors(100) = 101 points, so 505 points round to 5.
+		{"Commits 5 refs commitsFields", getMany(commitsFields, 5), 5},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

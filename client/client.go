@@ -63,6 +63,11 @@ type ReadOptions struct {
 	// Checks fetches check data (include=checks); without it changes nobody
 	// asked checks for carry checks.omitted.
 	Checks bool
+	// Commits attaches the change's commits, oldest first, as gh's --json
+	// commits reports them (include=commits); Change and List honour it, the
+	// other reads ignore it. Change fails with ErrStaleDaemon when the reply
+	// carries none, which is what a daemon predating the include leaves out.
+	Commits bool
 }
 
 // Status is the daemon's build version and cache statistics.
@@ -122,6 +127,9 @@ func (o ReadOptions) applyInclude(q url.Values) {
 	if o.Checks {
 		parts = append(parts, "checks")
 	}
+	if o.Commits {
+		parts = append(parts, "commits")
+	}
 	if len(parts) > 0 {
 		q.Set("include", strings.Join(parts, ","))
 	}
@@ -144,6 +152,9 @@ func (c *Client) Change(ctx context.Context, repo forge.RepoRef, n int, o ReadOp
 		return forge.Change{}, ErrNotFound
 	}
 	if o.Conversation && r.Changes[0].Conversation == nil {
+		return forge.Change{}, ErrStaleDaemon
+	}
+	if o.Commits && r.Changes[0].Commits == nil {
 		return forge.Change{}, ErrStaleDaemon
 	}
 	return r.Changes[0], nil
@@ -255,6 +266,9 @@ func (c *Client) Search(ctx context.Context, forgeName, q string, limit int, o R
 
 func (c *Client) list(ctx context.Context, path string, q url.Values, o ReadOptions) ([]forge.Change, error) {
 	o.apply(q)
+	// Deliberately only checks: ListOpen, ByBranch and Search are the routes
+	// whose callers never ask for a conversation or commits, and each of those
+	// costs the daemon a fetch per change (List asks for them itself).
 	ReadOptions{Checks: o.Checks}.applyInclude(q)
 	var r changesResponse
 	if err := c.do(ctx, http.MethodGet, path, q, nil, &r); err != nil {

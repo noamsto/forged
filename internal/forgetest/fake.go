@@ -27,6 +27,8 @@ type Fake struct {
 	opts        []forge.FetchOptions
 	convs       map[forge.ChangeRef]forge.Conversation
 	convRefs    [][]forge.ChangeRef
+	commits     map[forge.ChangeRef][]forge.Commit
+	commitRefs  [][]forge.ChangeRef
 	viewer      string
 	refChecks   map[forge.RepoRef]map[string]forge.RefChecks
 	runs        map[forge.RepoRef][]forge.Run
@@ -45,6 +47,7 @@ func New() *Fake {
 		failFn:   map[string]error{},
 		calls:    map[string]int{},
 		convs:    map[forge.ChangeRef]forge.Conversation{},
+		commits:  map[forge.ChangeRef][]forge.Commit{},
 		entered:  make(chan string, 1024),
 
 		refChecks:   map[forge.RepoRef]map[string]forge.RefChecks{},
@@ -61,6 +64,8 @@ func (f *Fake) SetChanges(r forge.RepoRef, cs []forge.Change) {
 }
 
 var _ forge.ActionsProvider = (*Fake)(nil)
+
+var _ forge.CommitsProvider = (*Fake)(nil)
 
 func (f *Fake) SetRefChecks(r forge.RepoRef, ref string, rc forge.RefChecks) {
 	f.mu.Lock()
@@ -109,6 +114,13 @@ func (f *Fake) SetConversation(ref forge.ChangeRef, c forge.Conversation) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.convs[ref] = c
+}
+
+// SetCommits scripts the commits Commits returns for ref.
+func (f *Fake) SetCommits(ref forge.ChangeRef, cs []forge.Commit) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.commits[ref] = slices.Clone(cs)
 }
 
 // SetViewer scripts the login Viewer returns.
@@ -180,6 +192,13 @@ func (f *Fake) ConversationRefs() [][]forge.ChangeRef {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.convRefs)
+}
+
+// CommitsRefs returns the refs of each Commits call, each sorted by repo, number.
+func (f *Fake) CommitsRefs() [][]forge.ChangeRef {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.commitRefs)
 }
 
 // Gate arms a gate: every call entered afterwards blocks until Release.
@@ -323,6 +342,30 @@ func (f *Fake) Conversations(ctx context.Context, refs []forge.ChangeRef) (map[f
 			continue
 		}
 		out[ref] = forge.ConversationResult{Conversation: f.convs[ref]}
+	}
+	return out, nil
+}
+
+// Commits returns the scripted commits per ref, nil for a ref never set so
+// tests can tell "no commits" from "not scripted"; refs whose repo fails
+// report that error per ref.
+func (f *Fake) Commits(ctx context.Context, refs []forge.ChangeRef) (map[forge.ChangeRef]forge.CommitsResult, error) {
+	f.mu.Lock()
+	f.commitRefs = append(f.commitRefs, sortedRefs(refs))
+	f.mu.Unlock()
+
+	if err := f.enter(ctx, "Commits"); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make(map[forge.ChangeRef]forge.CommitsResult, len(refs))
+	for _, ref := range refs {
+		if err := f.failRepo[ref.Repo]; err != nil {
+			out[ref] = forge.CommitsResult{Err: err}
+			continue
+		}
+		out[ref] = forge.CommitsResult{Commits: slices.Clone(f.commits[ref])}
 	}
 	return out, nil
 }

@@ -9,11 +9,11 @@ import (
 
 // Invalidate refetches k now, even when fresh, and returns once the result is
 // stored. Invalidating a change marks it hot for HotHold and its cached
-// conversation stale. Invalidating a repo-open list marks the cached
-// conversation of every change in the repo stale, any other list does so for
-// the changes it holds, and a by-branch list also for every cached change
-// whose head is that branch. A list also stales those changes' checks, as its
-// light refetch carries them.
+// conversation and commits stale. Invalidating a repo-open list marks the
+// cached conversation and commits of every change in the repo stale, any other
+// list does so for the changes it holds, and a by-branch list also for every
+// cached change whose head is that branch. A list also stales those changes'
+// checks, as its light refetch carries them.
 func (c *Cache) Invalidate(ctx context.Context, k forge.Key) error {
 	if k.IsActions() {
 		return c.invalidateAction(ctx, k)
@@ -38,12 +38,14 @@ func (c *Cache) Invalidate(ctx context.Context, k forge.Key) error {
 		e.q = 0
 		e.hotUntil = now.Add(c.o.HotHold)
 		e.staleConv()
+		e.staleCommits()
 	case k.Kind == forge.KindRepoOpen:
 		for ck, e := range c.changes {
 			if ck.Repo == k.Repo {
 				e.fetchedAt = time.Time{}
 				e.staleChecks(now)
 				e.staleConv()
+				e.staleCommits()
 			}
 		}
 	default:
@@ -55,6 +57,7 @@ func (c *Cache) Invalidate(ctx context.Context, k forge.Key) error {
 				if e := c.changes[forge.ChangeKey(ref.Repo, ref.Number)]; e != nil {
 					e.staleChecks(now)
 					e.staleConv()
+					e.staleCommits()
 				}
 			}
 		}
@@ -62,6 +65,7 @@ func (c *Cache) Invalidate(ctx context.Context, k forge.Key) error {
 			for ck, e := range c.changes {
 				if ck.Repo == k.Repo && e.val.Head.Ref == k.Branch {
 					e.staleConv()
+					e.staleCommits()
 				}
 			}
 		}

@@ -161,6 +161,39 @@ func statusContextChange() forge.Change {
 	return c
 }
 
+// committedChange is refUser with the commits of cli/cli#14815, the values in
+// testdata/gh_reference_commits.json, oldest commit first.
+func committedChange() forge.Change {
+	c := refUser()
+	babak := forge.CommitAuthor{
+		ID: "MDQ6VXNlcjM2NzI4OTMx", Login: "babakks", Name: "Babak K. Shandiz", Email: "babakks@github.com",
+	}
+	copilot := forge.CommitAuthor{
+		ID:    "BOT_kgDODVMyew",
+		Login: "Copilot", Name: "Copilot",
+		Email: "223556219+Copilot@users.noreply.github.com",
+	}
+	c.Commits = []forge.Commit{
+		{
+			OID:             "29013b709fc074e90edbca22f58c82fafe10f73c",
+			MessageHeadline: "fix(gh auth status): explain expired expiring tokens with --no-refresh",
+			MessageBody:     "With --no-refresh, an expiring token past its expiry fails the scope check and was reported as invalid, with a hint to run gh auth refresh. Report it as expired instead, show its expiry details, and hint at running gh auth status without --no-refresh, or gh auth login if the refresh token has also expired.\n\nFixes #14814\n\nCo-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>\nCopilot-Session: ac178b5a-5b62-49bd-9e83-4796c7ddec46",
+			CommittedDate:   ts("2026-10-24T18:48:43Z"),
+			AuthoredDate:    ts("2026-10-24T18:48:43Z"),
+			Authors:         []forge.CommitAuthor{babak, copilot},
+		},
+		{
+			OID:             "ab3efc24f8e74f7588f06d0d368d31279166950d",
+			MessageHeadline: "fix(gh auth status): only diagnose token expiry after HTTP 401",
+			MessageBody:     "Unrelated failures such as HTTP 503 or non-timeout transport errors do not\nindicate the token was rejected, so they keep the generic error output\ninstead of the expiry-specific refresh or login hint.\n\nCo-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>\nCopilot-Session: ac178b5a-5b62-49bd-9e83-4796c7ddec46",
+			CommittedDate:   ts("2026-10-24T20:05:09Z"),
+			AuthoredDate:    ts("2026-10-24T20:05:09Z"),
+			Authors:         []forge.CommitAuthor{babak, copilot},
+		},
+	}
+	return c
+}
+
 func checkGolden(t *testing.T, name string, v any) {
 	t.Helper()
 	var buf bytes.Buffer
@@ -196,6 +229,9 @@ func TestGolden(t *testing.T) {
 	})
 	t.Run("view_bot_automerge", func(t *testing.T) {
 		checkGolden(t, "view_bot_automerge.golden", Shape(refAutoMerge(), allFields))
+	})
+	t.Run("commits", func(t *testing.T) {
+		checkGolden(t, "view_commits.golden", Shape(committedChange(), []string{"commits"}))
 	})
 }
 

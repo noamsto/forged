@@ -101,6 +101,20 @@ type ConversationProvider interface {
 	Conversations(ctx context.Context, refs []ChangeRef) (map[ChangeRef]ConversationResult, error)
 }
 
+// CommitsResult is one Commits result. Err is nil, ErrNotFound (definitive
+// absence), or the repo/transport error for that ref.
+type CommitsResult struct {
+	Commits []Commit
+	Err     error
+}
+
+// CommitsProvider is an optional capability: providers that cannot read a
+// change's commits simply do not implement it.
+type CommitsProvider interface {
+	// Commits has every requested ref present unless err != nil (whole call failed).
+	Commits(ctx context.Context, refs []ChangeRef) (map[ChangeRef]CommitsResult, error)
+}
+
 // ViewerProvider is an optional capability: Viewer returns the login of the
 // authenticated user.
 type ViewerProvider interface {

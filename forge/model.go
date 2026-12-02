@@ -133,11 +133,34 @@ type Change struct {
 	ClosingIssuesTruncated bool       `json:"closingIssuesTruncated,omitempty"`
 	// Conversation is set only on responses that asked for it, never in cached values.
 	Conversation *Conversation `json:"conversation,omitempty"`
+	// Commits is set only on responses that asked for it, never in cached values.
+	Commits []Commit `json:"commits,omitzero"`
 }
 
 func (c Change) IsOpen() bool { return c.State == StateOpen }
 
 func (c Change) IsTerminal() bool { return c.State == StateMerged || c.State == StateClosed }
+
+// Commit is one commit on a change's branch, oldest first, as gh's --json
+// commits reports it. Authors holds every author of the commit, so a
+// co-authored commit lists more than one.
+type Commit struct {
+	OID             string         `json:"oid"`
+	MessageHeadline string         `json:"messageHeadline"`
+	MessageBody     string         `json:"messageBody"`
+	CommittedDate   time.Time      `json:"committedDate"`
+	AuthoredDate    time.Time      `json:"authoredDate"`
+	Authors         []CommitAuthor `json:"authors"`
+}
+
+// CommitAuthor is one author of a commit; ID and Login are empty when GitHub
+// cannot match the author to a user.
+type CommitAuthor struct {
+	ID    string `json:"id"`
+	Login string `json:"login"`
+	Name  string `json:"name"`
+	Email string `json:"email"`
+}
 
 // Review is one submitted review; State is lowercase
 // (approved|changes_requested|commented|dismissed|pending).

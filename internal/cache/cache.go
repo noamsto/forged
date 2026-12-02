@@ -72,12 +72,27 @@ type changeEntry struct {
 	// convEpoch changes on Invalidate so a conversation fetch already in
 	// flight cannot mark the entry fresh.
 	convEpoch int
+	// commits are the change's commits, fetched on demand and never
+	// snapshotted; commitsAt is zero when they are not to be served as fresh.
+	commits      []forge.Commit
+	commitsAt    time.Time
+	commitsStamp convStamp
+	// commitsEpoch changes on Invalidate so a commits fetch already in
+	// flight cannot mark the entry fresh.
+	commitsEpoch int
 }
 
 // staleConv stops the conversation counting as fresh, including one being fetched.
 func (e *changeEntry) staleConv() {
 	e.convAt = time.Time{}
 	e.convEpoch++
+}
+
+// staleCommits stops the commits counting as fresh, including those of a fetch
+// started before now.
+func (e *changeEntry) staleCommits() {
+	e.commitsAt = time.Time{}
+	e.commitsEpoch++
 }
 
 // staleChecks stops the checks counting as fresh, including those of a checks
@@ -916,6 +931,7 @@ func (c *Cache) storeNegative(start, now time.Time, ref forge.ChangeRef) {
 	e.checksAt, e.checksFullAt, e.checksStart, e.hasBase = time.Time{}, time.Time{}, start, false
 	e.lastErr, e.backoff = nil, 0
 	e.conv, e.convAt = nil, time.Time{}
+	e.commits, e.commitsAt = nil, time.Time{}
 }
 
 // result builds k's Result from memory. Requires c.mu.

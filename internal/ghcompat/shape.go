@@ -53,6 +53,7 @@ var fieldShapers = map[string]func(forge.Change) any{
 	"latestReviews":     func(c forge.Change) any { return shapeReviews(c.Reviews) },
 	"reviews":           func(c forge.Change) any { return shapeReviews(conversation(c).Reviews) },
 	"comments":          func(c forge.Change) any { return shapeComments(conversation(c).Comments) },
+	"commits":           func(c forge.Change) any { return shapeCommits(c.Commits) },
 	"closingIssuesReferences": func(c forge.Change) any {
 		out := make([]any, 0, len(c.ClosingIssues))
 		for _, i := range c.ClosingIssues {
@@ -244,6 +245,32 @@ func shapeComments(cs []forge.Comment) []any {
 			"body":              c.Body,
 			"createdAt":         formatTime(c.CreatedAt),
 			"url":               c.URL,
+		})
+	}
+	return out
+}
+
+// shapeCommits emits gh's commit keys; a nil slice renders as [] because the
+// read model carries no commits unless the response asked for them.
+func shapeCommits(cs []forge.Commit) []any {
+	out := make([]any, 0, len(cs))
+	for _, c := range cs {
+		authors := make([]any, 0, len(c.Authors))
+		for _, a := range c.Authors {
+			authors = append(authors, map[string]any{
+				"id":    a.ID,
+				"login": a.Login,
+				"name":  a.Name,
+				"email": a.Email,
+			})
+		}
+		out = append(out, map[string]any{
+			"oid":             c.OID,
+			"messageHeadline": c.MessageHeadline,
+			"messageBody":     c.MessageBody,
+			"committedDate":   formatTime(c.CommittedDate),
+			"authoredDate":    formatTime(c.AuthoredDate),
+			"authors":         authors,
 		})
 	}
 	return out

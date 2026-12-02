@@ -1,0 +1,70 @@
+{
+ "data": {
+  "r0": {
+   "pr14815": {
+    "commits": {
+     "nodes": [
+      {
+       "commit": {
+        "oid": "29013b709fc074e90edbca22f58c82fafe10f73c",
+        "messageHeadline": "fix(gh auth status): explain expired expiring tokens with --no-refresh",
+        "messageBody": "With --no-refresh, an expiring token past its expiry fails the scope check and was reported as invalid, with a hint to run gh auth refresh. Report it as expired instead, show its expiry details, and hint at running gh auth status without --no-refresh, or gh auth login if the refresh token has also expired.\n\nFixes #14814\n\nCo-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>\nCopilot-Session: ac178b5a-5b62-49bd-9e83-4796c7ddec46",
+        "committedDate": "2026-10-24T18:48:43Z",
+        "authoredDate": "2026-10-24T18:48:43Z",
+        "authors": {
+         "nodes": [
+          {
+           "name": "Babak K. Shandiz",
+           "email": "babakks@github.com",
+           "user": {
+            "id": "MDQ6VXNlcjM2NzI4OTMx",
+            "login": "babakks"
+           }
+          },
+          {
+           "name": "Copilot",
+           "email": "223556219+Copilot@users.noreply.github.com",
+           "user": {
+            "id": "BOT_kgDODVMyew",
+            "login": "Copilot"
+           }
+          }
+         ]
+        }
+       }
+      },
+      {
+       "commit": {
+        "oid": "ab3efc24f8e74f7588f06d0d368d31279166950d",
+        "messageHeadline": "fix(gh auth status): only diagnose token expiry after HTTP 401",
+        "messageBody": "Unrelated failures such as HTTP 503 or non-timeout transport errors do not\nindicate the token was rejected, so they keep the generic error output\ninstead of the expiry-specific refresh or login hint.\n\nCo-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>\nCopilot-Session: ac178b5a-5b62-49bd-9e83-4796c7ddec46",
+        "committedDate": "2026-10-24T20:05:09Z",
+        "authoredDate": "2026-10-24T20:05:09Z",
+        "authors": {
+         "nodes": [
+          {
+           "name": "Babak K. Shandiz",
+           "email": "babakks@github.com",
+           "user": {
+            "id": "MDQ6VXNlcjM2NzI4OTMx",
+            "login": "babakks"
+           }
+          },
+          {
+           "name": "Copilot",
+           "email": "223556219+Copilot@users.noreply.github.com",
+           "user": {
+            "id": "BOT_kgDODVMyew",
+            "login": "Copilot"
+           }
+          }
+         ]
+        }
+       }
+      }
+     ]
+    }
+   }
+  }
+ }
+}
