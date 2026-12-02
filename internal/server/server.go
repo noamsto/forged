@@ -269,10 +269,9 @@ func (s *server) withConversations(ctx context.Context, cs []forge.Change, o cac
 }
 
 // withCommits returns cs with their commits attached, never a nil list: the
-// attached value the handler hands on tells "no commits" from "not fetched";
-// on the wire both are omitted, since encoding/json omits an empty slice under
-// the field's omitempty, and what an omitted list means is the client's and the
-// shaper's call. Like withConversations it attaches to cs rather than returning
+// attached value the handler hands on tells "no commits" from "not fetched":
+// an empty list goes out as [] (omitzero drops only nil), while an omitted one
+// means a daemon that predates include=commits. Like withConversations it attaches to cs rather than returning
 // the cache's own copy, so it composes with the other includes.
 func (s *server) withCommits(ctx context.Context, cs []forge.Change, o cache.ReadOpts) ([]forge.Change, error) {
 	if len(cs) == 0 {
