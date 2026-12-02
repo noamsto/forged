@@ -728,6 +728,21 @@ func TestIncludeConversationLimitsAfterFilters(t *testing.T) {
 	if code, _ := getList(t, h.sock, "include=conversation&author=nobody"); code != http.StatusOK {
 		t.Errorf("filtered to none = %d, want 200", code)
 	}
+
+	// include=commits is bounded the same way: it costs one commits fetch per change.
+	if code, _ := getList(t, h.sock, "include=commits"); code != http.StatusBadRequest {
+		t.Errorf("51 changes with include=commits = %d, want 400", code)
+	}
+	if code, body := rawGetBody(t, h.sock, "/v1/changes?repo=github.com/o/r&include=commits"); code != http.StatusBadRequest ||
+		!bytes.Contains(body, []byte("too many changes for include=commits")) {
+		t.Errorf("commits body = %s, want 400 naming include=commits", body)
+	}
+	if code, got := getList(t, h.sock, "include=commits&limit=50"); code != http.StatusOK || len(got.Changes) != 50 {
+		t.Errorf("limit=50 with commits = %d with %d changes, want 200 with 50", code, len(got.Changes))
+	}
+	if code, _ := getList(t, h.sock, "include=commits&author=nobody"); code != http.StatusOK {
+		t.Errorf("commits filtered to none = %d, want 200", code)
+	}
 }
 
 func TestIncludeValidation(t *testing.T) {
@@ -750,6 +765,14 @@ func TestIncludeValidation(t *testing.T) {
 		"/v1/search?forge=github&q=is:open&include=checks,conversation":     400,
 		"/v1/search?forge=github&q=is:open&include=bogus":                   400,
 		"/v1/search?forge=github&q=is:open":                                 200,
+		"/v1/changes?repo=github.com/o/r&include=commits":                   200,
+		"/v1/changes?repo=github.com/o/r&include=commits,conversation":      200,
+		"/v1/changes?repo=github.com/o/r&include=commits,checks":            200,
+		"/v1/changes?repo=github.com/o/r&include=commits,bogus":             400,
+		"/v1/change?repo=github.com/o/r&number=1&include=commits":           200,
+		"/v1/change?repo=github.com/o/r&number=1&include=commits,checks":    200,
+		"/v1/search?forge=github&q=is:open&include=commits":                 400,
+		"/v1/search?forge=github&q=is:open&include=checks,commits":          400,
 	} {
 		if got := rawGet(t, h.sock, path); got != want {
 			t.Errorf("GET %s = %d, want %d", path, got, want)
@@ -812,6 +835,68 @@ func TestIncludeConversationOnChange(t *testing.T) {
 
 	if code, _ := rawGetBody(t, h.sock, "/v1/change?repo=github.com/o/r&number=2&include=conversation"); code != http.StatusNotFound {
 		t.Fatalf("absent change = %d, want 404", code)
+	}
+}
+
+func TestIncludeCommitsOnListAndChange(t *testing.T) {
+	h := setup(t)
+	h.fake.SetChanges(repo, []forge.Change{change(1, "a"), change(2, "b")})
+	h.fake.SetCommits(forge.ChangeRef{Repo: repo, Number: 2}, []forge.Commit{})
+	h.fake.SetCommits(forge.ChangeRef{Repo: repo, Number: 1}, []forge.Commit{
+		{OID: "sha1", MessageHeadline: "first", Authors: []forge.CommitAuthor{{ID: "U1", Login: "noam", Name: "Noam Example", Email: "noam@example.com"}}},
+		{OID: "sha2", MessageHeadline: "second"},
+	})
+
+	code, body := rawGetBody(t, h.sock, "/v1/changes?repo=github.com/o/r&include=commits")
+	var got listResponse
+	if err := json.Unmarshal(body, &got); err != nil || code != http.StatusOK || len(got.Changes) != 2 {
+		t.Fatalf("list = %d %s %v", code, body, err)
+	}
+	byNum := map[int]forge.Change{}
+	for _, c := range got.Changes {
+		byNum[c.Number] = c
+	}
+	if len(byNum) != 2 {
+		t.Fatalf("list = %d %v, want changes 1 and 2", code, numbers(got.Changes))
+	}
+	if cs := byNum[1].Commits; len(cs) != 2 || cs[0].OID != "sha1" || cs[0].MessageHeadline != "first" || cs[1].OID != "sha2" {
+		t.Fatalf("change 1 commits = %+v", cs)
+	}
+	if a := byNum[1].Commits[0].Authors; len(a) != 1 || a[0].ID != "U1" || a[0].Login != "noam" || a[0].Email != "noam@example.com" {
+		t.Fatalf("commit authors = %+v", a)
+	}
+	// A change with no commits of its own is still served: the empty list is
+	// omitted on the wire, since encoding/json omits an empty slice under
+	// omitempty, nil or not. What an omitted list means is ghcompat's call (its
+	// servable and shape), and a real change always has at least one commit.
+	if cs := byNum[2].Commits; cs != nil {
+		t.Fatalf("change 2 commits = %+v, want none", cs)
+	}
+	if n := h.fake.Calls("Commits"); n != 1 {
+		t.Fatalf("Commits calls = %d, want 1 for the whole set", n)
+	}
+	if n := h.fake.Calls("GetMany"); n != 0 {
+		t.Fatalf("GetMany calls = %d, want 0: the list read already holds the changes", n)
+	}
+
+	_, plain := getList(t, h.sock, "")
+	for _, c := range plain.Changes {
+		if c.Commits != nil {
+			t.Fatalf("change %d carries commits without include", c.Number)
+		}
+	}
+
+	// The single read takes the same include, and combines with checks.
+	code, body = rawGetBody(t, h.sock, "/v1/change?repo=github.com/o/r&number=1&include=commits,checks")
+	var one listResponse
+	if err := json.Unmarshal(body, &one); err != nil || code != http.StatusOK || len(one.Changes) != 1 {
+		t.Fatalf("change = %d %s %v", code, body, err)
+	}
+	if cs := one.Changes[0].Commits; len(cs) != 2 || cs[1].OID != "sha2" {
+		t.Fatalf("change commits = %+v", cs)
+	}
+	if one.Changes[0].Checks.Omitted {
+		t.Fatalf("checks = %+v, want served with include=commits,checks", one.Changes[0].Checks)
 	}
 }
 
