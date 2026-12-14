@@ -244,6 +244,12 @@ func TestBadParamsAre400(t *testing.T) {
 		"/v1/runs?repo=github.com/o/r&limit=0",
 		"/v1/runs?repo=github.com/o/r&limit=101",
 		"/v1/runs?repo=github.com/o/r&limit=zz",
+		"/v1/runs?repo=github.com/o/r&branch=",
+		"/v1/runs?repo=github.com/o/r&branch=refs/heads/",
+		// A branch that fails to unescape, or that carries a bare ";", must not
+		// be dropped and read as an absent branch.
+		"/v1/runs?repo=github.com/o/r&branch=feat/100%",
+		"/v1/runs?repo=github.com/o/r&branch=main;foo",
 		"/v1/run?repo=github.com/o/r",
 		"/v1/run?repo=github.com/o/r&id=0",
 		"/v1/run?repo=github.com/o/r&id=-3",
@@ -253,6 +259,21 @@ func TestBadParamsAre400(t *testing.T) {
 	} {
 		if got := rawGet(t, h.sock, path); got != http.StatusBadRequest {
 			t.Errorf("GET %s = %d, want 400", path, got)
+		}
+	}
+	// The empty-after-normalise rows must name the rejection. The accept side is
+	// TestRunsRoute's: a real branch yields its runs, an absent one the repo's.
+	for _, path := range []string{
+		"/v1/runs?repo=github.com/o/r&branch=",
+		"/v1/runs?repo=github.com/o/r&branch=refs/heads/",
+	} {
+		code, body := rawGetBody(t, h.sock, path)
+		if code != http.StatusBadRequest {
+			t.Errorf("GET %s = %d, want 400: %s", path, code, body)
+			continue
+		}
+		if !bytes.Contains(body, []byte("invalid branch")) {
+			t.Errorf("GET %s body %q, want it to contain %q", path, body, "invalid branch")
 		}
 	}
 }

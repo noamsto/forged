@@ -429,7 +429,14 @@ func (s *server) refChecks(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) runs(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
+	// Parse the raw query ourselves: r.URL.Query() silently drops pairs that
+	// fail to unescape or carry a bare ";", which would turn a malformed
+	// branch into an absent one and widen the read to the whole repo.
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		writeError(w, badf("invalid query parameters"))
+		return
+	}
 	repo, err := repoParam(q)
 	if err != nil {
 		writeError(w, err)
@@ -447,7 +454,16 @@ func (s *server) runs(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	list, fetchedAt, err := s.c.ReadRuns(r.Context(), repo, forge.NormalizeRef(q.Get("branch")), opts)
+	// An absent branch means the whole repo; a present one that normalises to
+	// empty (branch=, branch=refs/heads/) must not widen to repo-wide.
+	branch := q.Get("branch")
+	if q.Has("branch") {
+		if branch = forge.NormalizeRef(branch); branch == "" {
+			writeError(w, badf("invalid branch %q", q.Get("branch")))
+			return
+		}
+	}
+	list, fetchedAt, err := s.c.ReadRuns(r.Context(), repo, branch, opts)
 	if err != nil {
 		writeError(w, err)
 		return
