@@ -246,6 +246,10 @@ func TestBadParamsAre400(t *testing.T) {
 		"/v1/runs?repo=github.com/o/r&limit=zz",
 		"/v1/runs?repo=github.com/o/r&branch=",
 		"/v1/runs?repo=github.com/o/r&branch=refs/heads/",
+		// A branch that fails to unescape, or that carries a bare ";", must not
+		// be dropped and read as an absent branch.
+		"/v1/runs?repo=github.com/o/r&branch=feat/100%",
+		"/v1/runs?repo=github.com/o/r&branch=main;foo",
 		"/v1/run?repo=github.com/o/r",
 		"/v1/run?repo=github.com/o/r&id=0",
 		"/v1/run?repo=github.com/o/r&id=-3",
@@ -257,8 +261,12 @@ func TestBadParamsAre400(t *testing.T) {
 			t.Errorf("GET %s = %d, want 400", path, got)
 		}
 	}
-	// The empty-after-normalise branch rows must name the rejection, so a
-	// blanket "reject every present branch" handler cannot pass this test.
+	// The empty-after-normalise branch rows must name the rejection: a present
+	// branch that normalises to empty is reported as an invalid branch, not as
+	// a missing one. This loop says nothing about the accept side (a handler
+	// rejecting every present branch also answers "invalid branch"); that is
+	// pinned by TestRunsRoute, where branch=refs/heads/dev yields the dev runs
+	// and an absent branch yields the repo-wide list.
 	for _, path := range []string{
 		"/v1/runs?repo=github.com/o/r&branch=",
 		"/v1/runs?repo=github.com/o/r&branch=refs/heads/",
