@@ -1,0 +1,31 @@
+direction: down
+classes: {
+  svc: { style: { stroke: "#1565C0"; stroke-width: 2 } }
+  store: { shape: cylinder; style: { stroke: "#2E7D32"; stroke-width: 2 } }
+  new: { style: { stroke: "#2E7D32"; stroke-width: 3 } }
+}
+
+callers: CALLERS {
+  gh: "gh run list --branch"
+  cl: "client.Client.Runs"
+}
+
+callers -> srv: "GET /v1/runs?branch=…" {style.animated: true}
+
+srv: "internal/server\nsrv.runs()\nq.Has(branch) gate" {class: svc}
+
+guard: "NEW guard\nbranch present but empty\nafter NormalizeRef" {class: new}
+reject: "400 badf(invalid branch %q)" {class: warn}
+
+srv -> guard: "present key" {style.animated: true}
+guard -> reject: "empty" {style.animated: true}
+guard -> cache: "legit branch"
+srv -> cache: "key absent = empty = repo-wide"
+
+cache: "internal/cache\nReadRuns: empty = every branch\nunchanged" {class: store}
+
+test: "NEW table rows\nTestBadParamsAre400\nbranch=, branch=refs/heads/\nbody must say invalid branch" {class: good}
+guard -> test: "red then green" {style.animated: true}
+
+readme: "README /v1/runs row\nabsent = repo-wide\npresent but empty = 400" {class: good}
+guard -> readme

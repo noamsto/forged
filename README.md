@@ -133,7 +133,7 @@ JSON over the unix socket. `repo` is `host/owner/name`, for example
 | `GET /v1/status` | none | `{"version", "stats"}` |
 | `GET /v1/watch` | `repo`; optional `number` (omit for the whole repo), `ref`, `run` (`number`, `ref` and `run` are mutually exclusive), `types` (comma-separated event types), `since` (sequence number) | Newline-delimited JSON stream of change events (no state snapshot); response header `X-Forged-Target: pr`, `ref` or `run` names the target the daemon applied |
 | `GET /v1/ref-checks` | `repo`, `ref` (branch, tag, full 40-character SHA or `HEAD`; kept exactly as given, so `refs/heads/main` and `main` are separate cache entries) | `{"ref", "sha", "checks": {...}, "fetchedAt"}`; `sha` is the resolved commit |
-| `GET /v1/runs` | `repo`; optional `branch` (empty: the whole repo), `limit` (1..100, trims the answer) | `{"runs": [...], "truncated", "fetchedAt"}`, newest first; `truncated` means GitHub holds more than the 100 runs fetched, whatever `limit` is |
+| `GET /v1/runs` | `repo`; optional `branch` (absent: the whole repo; present but normalising to empty, `branch=` or `branch=refs/heads/`, is 400), `limit` (1..100, trims the answer) | `{"runs": [...], "truncated", "fetchedAt"}`, newest first; `truncated` means GitHub holds more than the 100 runs fetched, whatever `limit` is |
 | `GET /v1/run` | `repo`, `id` | `{"run": {...}, "fetchedAt"}` |
 | `GET /v1/job` | `repo`, `id` | `{"job": {...}, "fetchedAt"}` with runner and steps |
 

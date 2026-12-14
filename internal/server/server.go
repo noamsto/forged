@@ -447,7 +447,16 @@ func (s *server) runs(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	list, fetchedAt, err := s.c.ReadRuns(r.Context(), repo, forge.NormalizeRef(q.Get("branch")), opts)
+	// An absent branch means the whole repo; a present one that normalises to
+	// empty (branch=, branch=refs/heads/) must not widen to repo-wide.
+	branch := q.Get("branch")
+	if q.Has("branch") {
+		if branch = forge.NormalizeRef(branch); branch == "" {
+			writeError(w, badf("invalid branch %q", q.Get("branch")))
+			return
+		}
+	}
+	list, fetchedAt, err := s.c.ReadRuns(r.Context(), repo, branch, opts)
 	if err != nil {
 		writeError(w, err)
 		return

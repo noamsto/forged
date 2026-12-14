@@ -1,0 +1,23 @@
+direction: down
+classes: {
+  svc: { style: { stroke: "#1565C0"; stroke-width: 2 } }
+  store: { shape: cylinder; style: { stroke: "#2E7D32"; stroke-width: 2 } }
+}
+
+callers: CALLERS {
+  gh: "gh run list --branch"
+  cl: "client.Client.Runs"
+}
+
+callers -> srv: "GET /v1/runs?branch=…" {style.animated: true}
+
+srv: "internal/server\nsrv.runs()\nNormalizeRef(q.Get(branch))" {class: svc}
+
+broken: "BEFORE (broken)\nbranch= or branch=refs/heads/\nnormalises to empty\nserves the repo-wide list" {class: warn}
+
+srv -> broken: "key present, value empty" {style.animated: true}
+broken -> cache: "empty branch"
+cache: "internal/cache\nReadRuns: empty = every branch\nRunsKey(repo, empty)" {class: store}
+
+wrong: "caller waits on the\nwrong branch's build" {class: warn}
+broken -> wrong
