@@ -261,12 +261,8 @@ func TestBadParamsAre400(t *testing.T) {
 			t.Errorf("GET %s = %d, want 400", path, got)
 		}
 	}
-	// The empty-after-normalise branch rows must name the rejection: a present
-	// branch that normalises to empty is reported as an invalid branch, not as
-	// a missing one. This loop says nothing about the accept side (a handler
-	// rejecting every present branch also answers "invalid branch"); that is
-	// pinned by TestRunsRoute, where branch=refs/heads/dev yields the dev runs
-	// and an absent branch yields the repo-wide list.
+	// The empty-after-normalise rows must name the rejection. The accept side is
+	// TestRunsRoute's: a real branch yields its runs, an absent one the repo's.
 	for _, path := range []string{
 		"/v1/runs?repo=github.com/o/r&branch=",
 		"/v1/runs?repo=github.com/o/r&branch=refs/heads/",
