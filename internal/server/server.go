@@ -67,6 +67,17 @@ type badRequest struct{ error }
 
 func badf(format string, a ...any) error { return badRequest{fmt.Errorf(format, a...)} }
 
+// parseQuery reads r's query string. r.URL.Query drops a pair that fails to
+// parse (a bad escape or a bare ";"), which would turn a malformed parameter
+// into an absent one and widen the read to its default.
+func parseQuery(r *http.Request) (url.Values, error) {
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return nil, badf("invalid query parameters")
+	}
+	return q, nil
+}
+
 type response struct {
 	Changes   []forge.Change `json:"changes"`
 	FetchedAt time.Time      `json:"fetchedAt"`
@@ -139,7 +150,11 @@ func includeParam(q url.Values) (include, error) {
 }
 
 func (s *server) changes(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
+	q, err := parseQuery(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
 	repo, err := repoParam(q)
 	if err != nil {
 		writeError(w, err)
@@ -296,7 +311,11 @@ func (s *server) withCommits(ctx context.Context, cs []forge.Change, o cache.Rea
 }
 
 func (s *server) change(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
+	q, err := parseQuery(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
 	repo, err := repoParam(q)
 	if err != nil {
 		writeError(w, err)
@@ -316,11 +335,15 @@ func (s *server) change(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	s.read(w, r, forge.ChangeKey(repo, n), inc)
+	s.read(w, r, q, forge.ChangeKey(repo, n), inc)
 }
 
 func (s *server) search(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
+	q, err := parseQuery(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
 	fg, query := q.Get("forge"), q.Get("q")
 	if fg == "" || query == "" {
 		writeError(w, badf("forge and q are required"))
@@ -346,11 +369,11 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.read(w, r, forge.Query(fg, query, limit), inc)
+	s.read(w, r, q, forge.Query(fg, query, limit), inc)
 }
 
-func (s *server) read(w http.ResponseWriter, r *http.Request, k forge.Key, inc include) {
-	opts, err := readOpts(r.URL.Query())
+func (s *server) read(w http.ResponseWriter, r *http.Request, q url.Values, k forge.Key, inc include) {
+	opts, err := readOpts(q)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -400,7 +423,11 @@ func (s *server) invalidate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) refChecks(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
+	q, err := parseQuery(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
 	repo, err := repoParam(q)
 	if err != nil {
 		writeError(w, err)
@@ -429,12 +456,9 @@ func (s *server) refChecks(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) runs(w http.ResponseWriter, r *http.Request) {
-	// Parse the raw query ourselves: r.URL.Query() silently drops pairs that
-	// fail to unescape or carry a bare ";", which would turn a malformed
-	// branch into an absent one and widen the read to the whole repo.
-	q, err := url.ParseQuery(r.URL.RawQuery)
+	q, err := parseQuery(r)
 	if err != nil {
-		writeError(w, badf("invalid query parameters"))
+		writeError(w, err)
 		return
 	}
 	repo, err := repoParam(q)
@@ -476,7 +500,11 @@ func (s *server) runs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) run(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
+	q, err := parseQuery(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
 	repo, id, opts, err := idRead(q)
 	if err != nil {
 		writeError(w, err)
@@ -491,7 +519,11 @@ func (s *server) run(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) job(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
+	q, err := parseQuery(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
 	repo, id, opts, err := idRead(q)
 	if err != nil {
 		writeError(w, err)
