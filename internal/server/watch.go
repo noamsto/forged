@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -33,7 +34,13 @@ func isRunEvent(t forge.EventType) bool {
 // watch streams NDJSON, one forge.ChangeEvent per line, until the client
 // leaves or the cache drops a subscriber that fell behind.
 func (s *server) watch(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
+	// r.URL.Query drops a pair that fails to parse, which would turn a bad
+	// ref into an absent one and widen the watch to every PR in the repo.
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		writeError(w, badf("invalid query parameters"))
+		return
+	}
 	repo, err := repoParam(q)
 	if err != nil {
 		writeError(w, err)
