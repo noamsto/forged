@@ -232,10 +232,13 @@ func TestBadParamsAre400(t *testing.T) {
 		"/v1/change?repo=github.com/o/r",
 		"/v1/change?repo=github.com/o/r&number=abc",
 		"/v1/change?repo=bad&number=1",
+		"/v1/change?repo=github.com/o/r&number=1;2",
 		"/v1/changes",
 		"/v1/changes?repo=github.com/o/r&max_age=soon",
+		"/v1/changes?repo=github.com/o/r&max_age=1%",
 		"/v1/search?forge=github",
 		"/v1/search?forge=github&q=x&limit=zz",
+		"/v1/search?forge=github&q=x%",
 		"/v1/watch",
 		// A ref that fails to unescape, or carries a bare ";", must not be
 		// dropped and read as a whole-repo watch.
@@ -244,6 +247,7 @@ func TestBadParamsAre400(t *testing.T) {
 		"/v1/ref-checks?repo=github.com/o/r",
 		"/v1/ref-checks?ref=main",
 		"/v1/ref-checks?repo=github.com/o/r&ref=main&max_age=soon",
+		"/v1/ref-checks?repo=github.com/o/r&ref=main;x",
 		"/v1/runs",
 		"/v1/runs?repo=github.com/o/r&limit=0",
 		"/v1/runs?repo=github.com/o/r&limit=101",
@@ -258,8 +262,10 @@ func TestBadParamsAre400(t *testing.T) {
 		"/v1/run?repo=github.com/o/r&id=0",
 		"/v1/run?repo=github.com/o/r&id=-3",
 		"/v1/run?repo=github.com/o/r&id=abc",
+		"/v1/run?repo=github.com/o/r&id=1%",
 		"/v1/job?repo=github.com/o/r&id=0",
 		"/v1/job?id=1",
+		"/v1/job?repo=github.com/o/r&id=1;2",
 	} {
 		if got := rawGet(t, h.sock, path); got != http.StatusBadRequest {
 			t.Errorf("GET %s = %d, want 400", path, got)
