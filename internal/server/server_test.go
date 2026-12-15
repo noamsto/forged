@@ -237,6 +237,10 @@ func TestBadParamsAre400(t *testing.T) {
 		"/v1/search?forge=github",
 		"/v1/search?forge=github&q=x&limit=zz",
 		"/v1/watch",
+		// A ref that fails to unescape, or carries a bare ";", must not be
+		// dropped and read as a whole-repo watch.
+		"/v1/watch?repo=github.com/o/r&ref=feat/100%",
+		"/v1/watch?repo=github.com/o/r&ref=main;foo",
 		"/v1/ref-checks?repo=github.com/o/r",
 		"/v1/ref-checks?ref=main",
 		"/v1/ref-checks?repo=github.com/o/r&ref=main&max_age=soon",
